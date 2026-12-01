@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Screeps alliance overlay
 // @namespace   https://screeps.com/
-// @version     0.3.4
+// @version     0.3.5
 // @author      James Cook
 // @description Overlay alliance relations on the world map
 // @run-at      document-ready
@@ -663,7 +663,10 @@ function exposeAllianceDataForAngular() {
 
     for (let allianceKey in allianceData) {
         DomHelper.addStyle(".alliance-" + allianceKey + " { background-color: " + getAllianceColor(allianceKey).css + " }");
-        DomHelper.addStyle(".alliance-logo-3.alliance-" + allianceKey + " { background-image: url('" + getAllianceLogo(allianceKey) + "') }");
+        const logoUrl = getAllianceLogo(allianceKey);
+        if (logoUrl) {
+            DomHelper.addStyle(".alliance-logo-3.alliance-" + allianceKey + " { background-image: url('" + logoUrl + "') }");
+        }
     }
 }
 
