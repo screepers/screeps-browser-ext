@@ -1,7 +1,7 @@
 (() => {
     "use strict";
 
-    const VERSION = "0.6.1";
+    const VERSION = "0.6.3";
 
     /**
      * @param {string} a
@@ -929,6 +929,24 @@ section.world-map .map-container .layer-select ~ .layer-select { display: none !
         return localStorage.setItem(buildSettingKey(name), stored);
     };
 
+    /**
+     * Run `fn` inside the client's Angular zone, or call it directly before the app has bootstrapped.
+     * @param {() => void} fn
+     */
+    ScreepsAdapter.runInNgZone = function (fn) {
+        const host = document.querySelector("app2-router-outlet");
+        const zone = /** @type {NgZone | null | undefined} */ (
+            host &&
+            // @ts-expect-error ng is injected by the Screeps client
+            ng.probe(host)?.injector.get(ng.coreTokens?.NgZone, null)
+        );
+        if (zone) {
+            zone.run(fn);
+            return;
+        }
+        fn();
+    };
+
     // aliases to angular services
     Object.defineProperty(ScreepsAdapter, "User", {
         get: function() {
@@ -945,7 +963,10 @@ section.world-map .map-container .layer-select ~ .layer-select { display: none !
     ["$timeout", "$routeSegment", "$location", "Api", "Connection", "Console", "MapUtils", "Socket"].forEach((key) => {
         Object.defineProperty(ScreepsAdapter, key, {
             get: function() {
-                return angular.element(document.body).injector().get(key)
+                const value = angular.element(document.body).injector().get(key);
+                delete this[key];
+                Object.defineProperty(this, key, { value });
+                return value;
             },
             configurable: true
         });

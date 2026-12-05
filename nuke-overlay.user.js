@@ -5,16 +5,16 @@
 // @author      Etienne Samson
 // @description Draw in-flight nukes on the world map
 // @run-at      document-ready
-// @require     https://screepers.github.io/screeps-browser-ext/screeps-browser-core.js?v=1795811856503
-// @require     https://screepers.github.io/screeps-browser-ext/screeps-game-time.js?v=1795811856503
-// @require     https://screepers.github.io/screeps-browser-ext/screeps-alpha-map.js?v=1795811856503
+// @require     https://screepers.github.io/screeps-browser-ext/screeps-browser-core.js?v=1796444262665
+// @require     https://screepers.github.io/screeps-browser-ext/screeps-game-time.js?v=1796444262665
+// @require     https://screepers.github.io/screeps-browser-ext/screeps-alpha-map.js?v=1796444262665
 // @match       https://screeps.com/a/*
 // @match       https://screeps.com/ptr/*
 // @match       https://screeps.com/season/*
 // @include     /^http://[^/]*?\.localhost:[^/]*?/\(.*?\)/.*?$/
 // @icon        https://www.google.com/s2/favicons?sz=64&domain=screeps.com
-// @updateURL   https://screepers.github.io/screeps-browser-ext/nuke-overlay.user.js?v=1795811856503
-// @downloadURL https://screepers.github.io/screeps-browser-ext/nuke-overlay.user.js?v=1795811856503
+// @updateURL   https://screepers.github.io/screeps-browser-ext/nuke-overlay.user.js?v=1796444262665
+// @downloadURL https://screepers.github.io/screeps-browser-ext/nuke-overlay.user.js?v=1796444262665
 // ==/UserScript==
 
 

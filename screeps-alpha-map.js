@@ -1,7 +1,7 @@
 (() => {
     "use strict";
 
-    const VERSION = "0.1.1";
+    const VERSION = "0.1.3";
 
     if (!window.ScreepsAdapter) {
         throw new Error("screeps-alpha-map.js requires screeps-browser-core.js to be loaded first");
@@ -152,13 +152,13 @@
             return undefined;
         }
 
-        if (container._pixiCache) {
+        if (container._pixiCache?.Graphics) {
             return container._pixiCache;
         }
 
-        const Container = container._map.constructor;
-        let Sprite = null;
-        let Texture = null;
+        const Container = container._pixiCache?.Container ?? container._map.constructor;
+        let Sprite = container._pixiCache?.Sprite ?? null;
+        let Texture = container._pixiCache?.Texture ?? null;
 
         for (const layer of Object.values(container.layers)) {
             const child = /** @type {AlphaMap.MapSprite | undefined} */ (layer.container.children[0]);
@@ -175,7 +175,8 @@
             const sprite = refLayer.createRoomSprite(probeRoom);
             Texture = sprite.texture.constructor;
             Sprite = sprite.constructor;
-            refLayer.destroyRoomSprite(probeRoom, true);
+            // `true` would destroy Texture.EMPTY, which later layer teardown then trips over.
+            refLayer.destroyRoomSprite(probeRoom, false);
         }
 
         /** @type {AlphaMap.Pixi} */
@@ -183,6 +184,7 @@
             Texture,
             Container,
             Sprite,
+            Graphics: container._pixiCache?.Graphics ?? graphicsConstructor(container),
             BLEND_MODES: {
                 NORMAL: 0,
                 ADD: 1,
@@ -191,6 +193,106 @@
         container._pixiCache = pixi;
         return pixi;
     };
+
+    /**
+     * @param {unknown} node
+     * @returns {node is { lineStyle(): void, drawCircle(): void, constructor: AlphaMap.Pixi['Graphics'] }}
+     */
+    function isGraphics(node) {
+        return !!node
+            && typeof /** @type {{ lineStyle?: unknown }} */ (node).lineStyle === "function"
+            && typeof /** @type {{ drawCircle?: unknown }} */ (node).drawCircle === "function";
+    }
+
+    /**
+     * PIXI.Graphics is not on `window`. Take it from a live display object, or from one circle
+     * the visual layer can build and then throw away.
+     * @param {AlphaMap.MapContainer} container
+     * @returns {AlphaMap.Pixi['Graphics'] | undefined}
+     */
+    function graphicsConstructor(container) {
+        for (const layer of Object.values(container.layers)) {
+            const found = graphicsIn(layer.container, 0);
+            if (found) {
+                return found;
+            }
+        }
+
+        const visual = container.layers.visual;
+        if (!visual || typeof visual.draw !== "function") {
+            return undefined;
+        }
+        const children = visual.container.children;
+        const before = children.length;
+        /** @type {AlphaMap.Pixi['Graphics'] | undefined} */
+        let Graphics;
+        try {
+            void visual.draw([{
+                t: "c",
+                x: 0,
+                y: 0,
+                n: "W0N0",
+                s: { radius: 1, fill: 0xffffff, opacity: 0, stroke: null, lineStyle: "solid" },
+            }]);
+            for (let i = before; i < children.length; i++) {
+                const child = children[i];
+                if (!Graphics && isGraphics(child)) {
+                    Graphics = child.constructor;
+                }
+            }
+        } catch (err) {
+            console.warn("AlphaMap: Graphics probe failed", err);
+        } finally {
+            for (let i = children.length - 1; i >= before; i--) {
+                const child = children[i];
+                visual.container.removeChild(child);
+                child.destroy();
+            }
+        }
+        return Graphics;
+    }
+
+    /**
+     * @param {any} node
+     * @param {number} depth
+     * @returns {AlphaMap.Pixi['Graphics'] | undefined}
+     */
+    function graphicsIn(node, depth) {
+        if (isGraphics(node)) {
+            return node.constructor;
+        }
+        const children = node.children;
+        if (!children || depth >= 2) {
+            return undefined;
+        }
+        for (const child of children) {
+            const found = graphicsIn(child, depth + 1);
+            if (found) {
+                return found;
+            }
+        }
+        return undefined;
+    }
+
+    /**
+     * `createLayers` deletes every layer, then rebuilds the stock ones. A throwing `destroy()`
+     * used to abort that loop after units was already removed.
+     * @param {AlphaMap.MapContainer} mapContainer
+     */
+    function guardLayerDestroy(mapContainer) {
+        if (mapContainer._removeLayerPatched) {
+            return;
+        }
+        mapContainer._removeLayerPatched = true;
+        const origRemoveLayer = mapContainer.removeLayer.bind(mapContainer);
+        mapContainer.removeLayer = function (layer) {
+            try {
+                origRemoveLayer(layer);
+            } catch (err) {
+                console.warn("AlphaMap: layer destroy failed", layer?.name, err);
+            }
+        };
+    }
 
     /**
      * Get the layer class for the alpha map.
@@ -334,7 +436,11 @@
      * @param {boolean} renderable
      */
     AlphaMap.toggleLayer = function (layerName, renderable) {
-        AlphaMap.getMapContainer()?.toggleLayer(layerName, renderable);
+        const mapContainer = AlphaMap.getMapContainer();
+        if (!mapContainer?.getLayer(layerName)) {
+            return;
+        }
+        mapContainer.toggleLayer(layerName, renderable);
     };
 
     /**
@@ -518,6 +624,7 @@
             throw new Error("AlphaMap.getMapContainer() unavailable");
         }
         mapContainer._customLayerEntries ??= [];
+        guardLayerDestroy(mapContainer);
 
         if (!mapContainer._createLayersPatched) {
             mapContainer._createLayersPatched = true;
@@ -584,6 +691,9 @@
             origToggleLayer(layerName, renderable);
 
             const entry = mapContainer._customLayerEntries?.find((candidate) => candidate.name === layerName);
+            if (entry) {
+                entry.renderable = renderable;
+            }
             if (renderable && !wasRenderable && entry?._subscriptionsWired) {
                 AlphaMap.refresh();
             }
@@ -623,9 +733,10 @@
             mapContainer._toggleLayer?.(layer, state);
         };
 
-        mapContainer.toggleUnitsLayer = (state) => {
-            mapContainer.toggleLayer(AlphaMap.LAYERS.units, state);
-        };
+        // Stock showUnits/hideUnits call toggleUnitsLayer when scale crosses the
+        // units restriction (50). Keep that setter stock: routing it through
+        // toggleLayer writes _unitsSbj, and the units$ pipe calls hideUnits then
+        // showUnits, which re-enters here until the tab wedges.
         mapContainer.toggleStatsLayer = (state) => {
             mapContainer.toggleLayer(AlphaMap.LAYERS.stats, state);
         };
@@ -733,10 +844,12 @@
             }
 
             setTimeout(() => {
-                this._router?.navigate(["..", ...data], {
-                    queryParams: this._queryParams,
-                    relativeTo: this._route,
-                    replaceUrl: true,
+                ScreepsAdapter.runInNgZone(() => {
+                    this._router?.navigate(["..", ...data], {
+                        queryParams: this._queryParams,
+                        relativeTo: this._route,
+                        replaceUrl: true,
+                    });
                 });
                 // Stock subscriptions treat missing units/claim/visual as defaults;
                 // re-assert localStorage after the queryParams emission.
