@@ -30,8 +30,13 @@ declare namespace AlphaMap {
         blendMode?: number;
     }
 
+    /** `@screeps/map` uses Pixi 5.3.12. `window.PIXI` is the room renderer's v7 and is not this class. */
+    type MapGraphics = PIXI.Graphics;
+
     /** PIXI namespace from @screeps/map (v5.3.12), not window.PIXI (v7.4.3). */
-    type Pixi = Pick<PIXI, 'Texture' | 'Container' | 'Sprite' | 'BLEND_MODES'>;
+    type Pixi = Pick<PIXI, 'Texture' | 'Container' | 'Sprite' | 'BLEND_MODES'> & {
+        Graphics?: new (geometry?: PIXI.GraphicsGeometry) => MapGraphics;
+    };
 
     interface MapBound {
         x: number;
@@ -117,6 +122,7 @@ declare namespace AlphaMap {
         /** @internal patched by screeps-alpha-map.js */
         _customLayerEntries?: CustomLayerEntry[];
         _createLayersPatched?: boolean;
+        _removeLayerPatched?: boolean;
         _scaleRerenderWired?: boolean;
         _toggleLayer?: (layer: string, state: boolean) => void;
         _alphaMapToggleLayerPatched?: boolean;
@@ -130,6 +136,7 @@ declare namespace AlphaMap {
         get layers(): Record<string, Layer>;
 
         createLayers(settings?: Record<string, boolean>): void;
+        removeLayer(layer: Layer): void;
         getLayer(name: string): Layer | undefined;
         addLayer(layer: Layer, renderable: boolean): void;
         render(): void;

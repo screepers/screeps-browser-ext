@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Screeps portal overlay
 // @namespace   https://screeps.com/
-// @version     0.1.0
+// @version     0.1.1
 // @author      Etienne Samson
 // @description Draw portal links on the world map
 // @run-at      document-ready
@@ -22,6 +22,8 @@
     const MARKER_PX = 4;
     /** Map portal pixel, `p: [0, 200, 255]` in the client room-object colors. */
     const PORTAL_COLOR = "#00c8ff";
+    const PORTAL_COLOR_HEX = 0x00c8ff;
+    const PORTAL_LAYER = "portals";
     /** Classic world map room size in CSS pixels, keyed by `WorldMap.zoom`. */
     const CLASSIC_ROOM_PIXELS = { 1: 20, 2: 50, 3: 150 };
 
@@ -39,6 +41,11 @@
     let cacheErrorLogged = false;
     /** @type {DrawnEnd | null} */
     let hoveredEnd = null;
+    /** Screen positions from the last alpha-map render, for hover without redrawing. */
+    /** @type {DrawnEnd[]} */
+    let alphaEnds = [];
+    /** @type {string | null} */
+    let alphaShard = null;
     let cursorSet = false;
 
     const canvas = document.createElement("canvas");
@@ -491,22 +498,30 @@
         void loadShard(shard).then((portals) => {
             portalsByShard[shard] = portals;
             console.info(`portal overlay: ${shard} ${portals.length} portals`);
+            renderAlphaPortals();
         }).catch((err) => {
             portalsByShard[shard] = [];
             if (!fetchErrorLogged) {
                 fetchErrorLogged = true;
                 console.warn("portal overlay: failed to load portals", err);
             }
+            renderAlphaPortals();
         });
     }
 
-    function pollTime() {
+    async function pollTime() {
         if (document.hidden || !running || !portalsEnabled()) {
             return;
         }
         const shard = currentShard();
-        if (shard) {
-            void ScreepsAdapter.GameTime.refresh(shard);
+        if (!shard) {
+            return;
+        }
+        const advanced = await ScreepsAdapter.GameTime.refresh(shard);
+        if (advanced) {
+            renderAlphaPortals();
+        } else {
+            updateAlphaHover();
         }
     }
 
@@ -746,6 +761,178 @@
             from: { x: from.x + ux * inset, y: from.y + uy * inset },
             to: { x: to.x - ux * inset, y: to.y - uy * inset },
         };
+    }
+
+    function renderAlphaPortals() {
+        if (ScreepsAdapter.currentView !== "top.map2shard" || !portalsEnabled()) {
+            return;
+        }
+        const layer = ScreepsAdapter.AlphaMap.getMap()?.getLayer(PORTAL_LAYER);
+        if (!layer || !layer.renderable) {
+            return;
+        }
+        void layer.render?.(undefined);
+    }
+
+    /**
+     * @param {AlphaMap.MapGraphics} graphics
+     * @param {Point} point
+     * @param {number} scale
+     */
+    function drawMarkerWorld(graphics, point, scale) {
+        const radius = MARKER_PX / scale;
+        graphics.beginFill(PORTAL_COLOR_HEX, 1);
+        graphics.lineStyle(0, 0, 0);
+        graphics.drawCircle(point.x, point.y, radius);
+        graphics.endFill();
+    }
+
+    /**
+     * @param {AlphaMap.MapGraphics} graphics
+     * @param {Point} point
+     * @param {number} scale
+     */
+    function drawIntershardRing(graphics, point, scale) {
+        graphics.lineStyle(1.5 / scale, PORTAL_COLOR_HEX, 1);
+        graphics.drawCircle(point.x, point.y, (MARKER_PX + 3) / scale);
+    }
+
+    /**
+     * @param {AlphaMap.MapGraphics} graphics
+     * @param {Point} from
+     * @param {Point} to
+     * @param {number} scale
+     */
+    function drawArrowWorld(graphics, from, to, scale) {
+        graphics.lineStyle(1.5 / scale, PORTAL_COLOR_HEX, 1);
+        graphics.moveTo(from.x, from.y);
+        graphics.lineTo(to.x, to.y);
+        const angle = Math.atan2(to.y - from.y, to.x - from.x);
+        const cos = Math.cos(angle);
+        const sin = Math.sin(angle);
+        const head = 9 / scale;
+        const wing = 3.5 / scale;
+        const left = { x: -head, y: wing };
+        const right = { x: -head, y: -wing };
+        const rot = (/** @type {Point} */ p) => ({
+            x: to.x + p.x * cos - p.y * sin,
+            y: to.y + p.x * sin + p.y * cos,
+        });
+        const a = rot(left);
+        const b = rot(right);
+        graphics.beginFill(PORTAL_COLOR_HEX, 1);
+        graphics.lineStyle(0, 0, 0);
+        graphics.moveTo(to.x, to.y);
+        graphics.lineTo(a.x, a.y);
+        graphics.lineTo(b.x, b.y);
+        graphics.closePath();
+        graphics.endFill();
+    }
+
+    function installPortalLayer() {
+        const { AlphaMap } = ScreepsAdapter;
+        const pixi = AlphaMap.getPixi();
+        if (!pixi?.Graphics) {
+            console.warn("portal overlay: AlphaMap.MapGraphics unavailable");
+            return;
+        }
+        const Graphics = pixi.Graphics;
+        const Layer = AlphaMap.getLayerClass();
+
+        class PortalLayer extends Layer {
+            static renderObservables = [
+                () => AlphaMap.getMapContainer()?.bound$,
+            ];
+
+            constructor() {
+                super(PORTAL_LAYER);
+                this.graphics = new Graphics();
+                this.container.addChild(this.graphics);
+            }
+
+            destroy() {
+                this.graphics.clear();
+                super.destroy();
+            }
+
+            render() {
+                const graphics = this.graphics;
+                alphaEnds = [];
+                alphaShard = currentShard();
+                const map = AlphaMap.getMapContainer()?._map;
+                const scale = Math.abs(map?.scale.x ?? 0);
+                if (!scale) {
+                    showPortalHover(null, null);
+                    return;
+                }
+                graphics.clear();
+                const shard = alphaShard;
+                if (!shard) {
+                    showPortalHover(null, null);
+                    AlphaMap.markDirty();
+                    return;
+                }
+                if (!Object.hasOwn(portalsByShard, shard)) {
+                    refreshShard(shard);
+                    showPortalHover(null, null);
+                    AlphaMap.markDirty();
+                    return;
+                }
+
+                const project = projectAlpha;
+                const surface = pointerSurface();
+                const width = surface?.clientWidth ?? 0;
+                const height = surface?.clientHeight ?? 0;
+                const tile = AlphaMap.TILE_SIZE;
+                const coreHit = Math.max(HOVER_PX, tileScreenPixels() * 1.5);
+                /** @type {DrawnEnd[]} */
+                const ends = [];
+                const portals = portalsByShard[shard] ?? [];
+                for (const portal of portals) {
+                    if (!portalAlive(portal, shard)) {
+                        continue;
+                    }
+                    const originWorld = worldPoint(portal.room, portal.x + 0.5, portal.y + 0.5);
+                    if (!originWorld) {
+                        continue;
+                    }
+                    const origin = project(originWorld.x, originWorld.y);
+                    if (!origin) {
+                        continue;
+                    }
+                    const originPx = { x: originWorld.x * tile, y: originWorld.y * tile };
+                    const dest = portal.destination;
+                    const intra = sameShard(portal, shard) && typeof dest.x === "number" && typeof dest.y === "number";
+                    const destWorld = intra ? worldPoint(dest.room, /** @type {number} */ (dest.x) + 0.5, /** @type {number} */ (dest.y) + 0.5) : null;
+                    const destScreen = destWorld ? project(destWorld.x, destWorld.y) : null;
+                    const destPx = destWorld ? { x: destWorld.x * tile, y: destWorld.y * tile } : null;
+                    const hit = portal.core ? coreHit : HOVER_PX;
+                    if (destPx && destScreen && !segmentMisses(origin, destScreen, width, height)) {
+                        const shaft = arrowShaft(originPx, destPx, MARKER_PX / scale);
+                        if (shaft) {
+                            drawArrowWorld(graphics, shaft.from, shaft.to, scale);
+                        }
+                    }
+                    if (!offscreen(origin, width, height, hit)) {
+                        drawMarkerWorld(graphics, originPx, scale);
+                        if (!intra) {
+                            drawIntershardRing(graphics, originPx, scale);
+                        }
+                        ends.push({ portal, role: "origin", screen: origin, hit });
+                    }
+                    if (destPx && destScreen && !offscreen(destScreen, width, height, hit)) {
+                        drawMarkerWorld(graphics, destPx, scale);
+                        ends.push({ portal, role: "destination", screen: destScreen, hit });
+                    }
+                }
+
+                alphaEnds = ends;
+                updateAlphaHover();
+                AlphaMap.markDirty();
+            }
+        }
+
+        AlphaMap.registerCustomLayer(() => new PortalLayer(), portalsEnabled());
     }
 
     /**
@@ -1031,6 +1218,36 @@
         window.open(`${prefix}${url}`, "_blank", "noopener");
     }
 
+    function updateAlphaHover() {
+        if (ScreepsAdapter.currentView !== "top.map2shard") {
+            return;
+        }
+        /** @type {DrawnEnd | null} */
+        let hovered = null;
+        if (mouse.inside) {
+            let best = Infinity;
+            for (const end of alphaEnds) {
+                const distance = Math.hypot(mouse.x - end.screen.x, mouse.y - end.screen.y);
+                if (distance <= end.hit && distance < best) {
+                    best = distance;
+                    hovered = end;
+                }
+            }
+        }
+        showPortalHover(hovered, alphaShard);
+    }
+
+    /**
+     * @returns {HTMLElement | null}
+     */
+    function pointerSurface() {
+        if (ScreepsAdapter.currentView === "top.map2shard") {
+            const view = ScreepsAdapter.AlphaMap.getMapContainer()?._renderer?.view;
+            return view instanceof HTMLElement ? view : null;
+        }
+        return canvas.isConnected ? canvas : null;
+    }
+
     function draw() {
         if (!ensureCanvas()) {
             return;
@@ -1110,49 +1327,62 @@
     }
 
     function frame() {
-        raf = requestAnimationFrame(frame);
-        if (!running) {
+        if (!running || ScreepsAdapter.currentView !== "top.game-world-map") {
+            raf = 0;
             return;
         }
         draw();
+        raf = requestAnimationFrame(frame);
     }
 
     /**
      * @param {MouseEvent} event
      */
     function onMouseMove(event) {
-        if (!canvas.isConnected) {
+        const surface = pointerSurface();
+        if (!surface) {
             mouse.inside = false;
             return;
         }
-        const rect = canvas.getBoundingClientRect();
+        const rect = surface.getBoundingClientRect();
         mouse.x = event.clientX - rect.left;
         mouse.y = event.clientY - rect.top;
         mouse.inside = mouse.x >= 0 && mouse.y >= 0 && mouse.x <= rect.width && mouse.y <= rect.height;
+        updateAlphaHover();
     }
 
     function startOverlay() {
-        if (running || !portalsEnabled()) {
-            return;
-        }
         const view = ScreepsAdapter.currentView;
-        if (view !== "top.game-world-map" && view !== "top.map2shard") {
+        const enabled = portalsEnabled();
+        if (view === "top.map2shard") {
+            ScreepsAdapter.AlphaMap.toggleLayer(PORTAL_LAYER, enabled);
+        }
+        if (!enabled || (view !== "top.map2shard" && view !== "top.game-world-map")) {
             return;
         }
-        running = true;
-        window.addEventListener("mousemove", onMouseMove);
-        window.addEventListener("mousedown", onPortalMouseDown, true);
-        window.addEventListener("mouseup", onPortalMouseUp, true);
-        window.addEventListener("click", onPortalClick, true);
-        pollTime();
-        timeTimer = window.setInterval(pollTime, ScreepsAdapter.GameTime.POLL_MS);
-        raf = requestAnimationFrame(frame);
+        if (!running) {
+            running = true;
+            window.addEventListener("mousemove", onMouseMove);
+            window.addEventListener("mousedown", onPortalMouseDown, true);
+            window.addEventListener("mouseup", onPortalMouseUp, true);
+            window.addEventListener("click", onPortalClick, true);
+            timeTimer = window.setInterval(() => {
+                void pollTime();
+            }, ScreepsAdapter.GameTime.POLL_MS);
+        }
+        if (view === "top.map2shard") {
+            renderAlphaPortals();
+        } else if (!raf) {
+            raf = requestAnimationFrame(frame);
+        }
     }
 
     function stopOverlay() {
         running = false;
         mouse.inside = false;
         hoveredEnd = null;
+        alphaEnds = [];
+        alphaShard = null;
         pressPoint = null;
         swallowClick = false;
         cursorSet = false;
@@ -1179,6 +1409,7 @@
             view.style.cursor = "";
         }
         canvas.remove();
+        ScreepsAdapter.AlphaMap.toggleLayer(PORTAL_LAYER, false);
     }
 
     function bindClassicToggle() {
@@ -1240,6 +1471,10 @@
             label: "Show portals",
             getValue: portalsEnabled,
             onChange: setPortalsEnabled,
+        });
+
+        ScreepsAdapter.AlphaMap.ready(() => {
+            installPortalLayer();
         });
 
         ScreepsAdapter.onViewChange((view) => {
