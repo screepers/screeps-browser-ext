@@ -1,7 +1,7 @@
 (() => {
     "use strict";
 
-    const VERSION = "0.6.2";
+    const VERSION = "0.6.3";
 
     /**
      * @param {string} a
@@ -963,7 +963,10 @@ section.world-map .map-container .layer-select ~ .layer-select { display: none !
     ["$timeout", "$routeSegment", "$location", "Api", "Connection", "Console", "MapUtils", "Socket"].forEach((key) => {
         Object.defineProperty(ScreepsAdapter, key, {
             get: function() {
-                return angular.element(document.body).injector().get(key)
+                const value = angular.element(document.body).injector().get(key);
+                delete this[key];
+                Object.defineProperty(this, key, { value });
+                return value;
             },
             configurable: true
         });
