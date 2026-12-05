@@ -113,11 +113,19 @@ declare namespace AlphaMap {
     }
 
 
+    /** Terrain the alpha map has already decoded for a room. Promises are in-flight lookups. */
+    interface RoomsService {
+        rooms: Record<string, string | Promise<string> | undefined>;
+        setRoomTerrain(room: string, terrain: string): void;
+    }
+
     interface MapContainer {
         _pixiCache?: Pixi;
         _map: PIXI.Container;
         _renderer: PIXI.Renderer;
         _dirty: boolean;
+        /** @internal Populated by `@screeps/map` `MapContainer`. */
+        _roomsSrv?: RoomsService;
 
         /** @internal patched by screeps-alpha-map.js */
         _customLayerEntries?: CustomLayerEntry[];

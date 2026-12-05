@@ -691,6 +691,9 @@
             origToggleLayer(layerName, renderable);
 
             const entry = mapContainer._customLayerEntries?.find((candidate) => candidate.name === layerName);
+            if (entry) {
+                entry.renderable = renderable;
+            }
             if (renderable && !wasRenderable && entry?._subscriptionsWired) {
                 AlphaMap.refresh();
             }

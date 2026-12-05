@@ -111,6 +111,11 @@ interface WorldMapController {
     [extension: string]: any;
 }
 
+/** `GET version`. Private servers often omit `databaseVersion`. */
+interface ScreepsApiVersion {
+    databaseVersion?: string;
+}
+
 declare var ScreepsAdapter: {
     VERSION: string;
     loadId: string;
@@ -215,6 +220,12 @@ declare var ScreepsAdapter: {
     runInNgZone(fn: () => void): void;
 
     Api: {
+        /** Connection target copied from the page `Api` service. */
+        options?: {
+            official?: boolean;
+            apiUrl?: string;
+        };
+        get(route: "version"): Promise<ScreepsApiVersion>;
         get(route: string, params?: Record<string, unknown>): Promise<any>;
         post(route: string, body: any): Promise<void>;
     };
