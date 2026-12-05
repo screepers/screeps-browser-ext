@@ -1,7 +1,7 @@
 (() => {
     "use strict";
 
-    const VERSION = "0.6.1";
+    const VERSION = "0.6.2";
 
     /**
      * @param {string} a
@@ -927,6 +927,24 @@ section.world-map .map-container .layer-select ~ .layer-select { display: none !
             ? JSON.stringify(value)
             : String(value);
         return localStorage.setItem(buildSettingKey(name), stored);
+    };
+
+    /**
+     * Run `fn` inside the client's Angular zone, or call it directly before the app has bootstrapped.
+     * @param {() => void} fn
+     */
+    ScreepsAdapter.runInNgZone = function (fn) {
+        const host = document.querySelector("app2-router-outlet");
+        const zone = /** @type {NgZone | null | undefined} */ (
+            host &&
+            // @ts-expect-error ng is injected by the Screeps client
+            ng.probe(host)?.injector.get(ng.coreTokens?.NgZone, null)
+        );
+        if (zone) {
+            zone.run(fn);
+            return;
+        }
+        fn();
     };
 
     // aliases to angular services

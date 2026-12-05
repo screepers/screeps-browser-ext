@@ -7,6 +7,11 @@ declare var PIXI: any;
 declare var GM: typeof import('greasemonkey').GM;
 // ace is also there, but we're seeing the latest version, which I'm not sure is what's actually used (the markers API is different)
 
+/** Angular `NgZone` from `ng.coreTokens.NgZone`. */
+interface NgZone {
+    run<T>(fn: () => T): T;
+}
+
 type RGBColor = [r: number, g: number, b: number];
 type HSLColor = [h: number, s: number, l: number];
 

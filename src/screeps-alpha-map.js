@@ -1,7 +1,7 @@
 (() => {
     "use strict";
 
-    const VERSION = "0.1.2";
+    const VERSION = "0.1.3";
 
     if (!window.ScreepsAdapter) {
         throw new Error("screeps-alpha-map.js requires screeps-browser-core.js to be loaded first");
@@ -841,10 +841,12 @@
             }
 
             setTimeout(() => {
-                this._router?.navigate(["..", ...data], {
-                    queryParams: this._queryParams,
-                    relativeTo: this._route,
-                    replaceUrl: true,
+                ScreepsAdapter.runInNgZone(() => {
+                    this._router?.navigate(["..", ...data], {
+                        queryParams: this._queryParams,
+                        relativeTo: this._route,
+                        replaceUrl: true,
+                    });
                 });
                 // Stock subscriptions treat missing units/claim/visual as defaults;
                 // re-assert localStorage after the queryParams emission.

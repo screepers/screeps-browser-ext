@@ -208,6 +208,12 @@ declare var ScreepsAdapter: {
         getSegmentUrl(route: string, param?: any): string;
     };
     $timeout(callback: () => void, timeout: number = undefined);
+
+    /**
+     * Run `fn` inside the client's Angular zone.
+     */
+    runInNgZone(fn: () => void): void;
+
     Api: {
         get(route: string, params?: Record<string, unknown>): Promise<any>;
         post(route: string, body: any): Promise<void>;
