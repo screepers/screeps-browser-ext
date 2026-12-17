@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Screeps wall overlay
 // @namespace   https://screeps.com/
-// @version     0.2.0
+// @version     0.2.1
 // @author      Etienne Samson
 // @description Mark fully walled room edges on the world map. The alpha map must have been opened first; this script only reads the terrain cache it leaves behind.
 // @run-at      document-ready
@@ -13,6 +13,9 @@
 (() => {
     const ROOM = 50;
     const SEALED_LAYER = "sealed-edges";
+    /** Bright yellow. Stays light on the dark map when red and green are hard to tell apart. */
+    const SEALED_EDGE_COLOR = 0xffd000;
+    const SEALED_EDGE_CSS = "#ffd000";
     /** Classic world map room size in CSS pixels, keyed by `WorldMap.zoom`. */
     const CLASSIC_ROOM_PIXELS = { 1: 20, 2: 50, 3: 150 };
     /** Same object store the alpha map writes (`indexed-db.service.ts`). Read-only here. */
@@ -553,7 +556,7 @@
         const sampleA = worldToScreen(0, 0);
         const sampleB = worldToScreen(1, 0);
         const roomPx = sampleA && sampleB ? Math.abs(sampleB.x - sampleA.x) : 0;
-        ctx.strokeStyle = "red";
+        ctx.strokeStyle = SEALED_EDGE_CSS;
         ctx.lineWidth = Math.max(1, Math.min(3, roomPx * 0.03));
         ctx.lineJoin = "miter";
 
@@ -675,7 +678,7 @@
                     void readStoredTerrains(shard, rooms);
 
                     const roomPx = AlphaMap.TILE_SIZE * scale;
-                    graphics.lineStyle(Math.max(1, Math.min(3, roomPx * 0.03)) / scale, 0xff0000, 1);
+                    graphics.lineStyle(Math.max(1, Math.min(3, roomPx * 0.03)) / scale, SEALED_EDGE_COLOR, 1);
                     const tile = AlphaMap.TILE_SIZE;
                     for (const room of rooms) {
                         const terrain = terrainByShard.get(shard)?.get(room);
