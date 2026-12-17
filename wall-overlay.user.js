@@ -1,20 +1,20 @@
 // ==UserScript==
 // @name        Screeps wall overlay
 // @namespace   https://screeps.com/
-// @version     0.1.0
+// @version     0.2.0
 // @author      Etienne Samson
 // @description Mark fully walled room edges on the world map. The alpha map must have been opened first; this script only reads the terrain cache it leaves behind.
 // @run-at      document-ready
 // @grant       none
-// @require     https://screepers.github.io/screeps-browser-ext/screeps-browser-core.js?v=1796444262666
-// @require     https://screepers.github.io/screeps-browser-ext/screeps-alpha-map.js?v=1796444262666
+// @require     https://screepers.github.io/screeps-browser-ext/screeps-browser-core.js?v=1797509831880
+// @require     https://screepers.github.io/screeps-browser-ext/screeps-alpha-map.js?v=1797509831880
 // @match       https://screeps.com/a/*
 // @match       https://screeps.com/ptr/*
 // @match       https://screeps.com/season/*
 // @include     /^http://[^/]*?\.localhost:[^/]*?/\(.*?\)/.*?$/
 // @icon        https://www.google.com/s2/favicons?sz=64&domain=screeps.com
-// @updateURL   https://screepers.github.io/screeps-browser-ext/wall-overlay.user.js?v=1796444262666
-// @downloadURL https://screepers.github.io/screeps-browser-ext/wall-overlay.user.js?v=1796444262666
+// @updateURL   https://screepers.github.io/screeps-browser-ext/wall-overlay.user.js?v=1797509831880
+// @downloadURL https://screepers.github.io/screeps-browser-ext/wall-overlay.user.js?v=1797509831880
 // ==/UserScript==
 
 
@@ -313,9 +313,15 @@
             if (terrainByShard.get(shard)?.get(room) !== undefined) {
                 continue;
             }
-            const terrain = service.rooms[room];
+            const terrain = service.terrains[room];
             if (typeof terrain === "string") {
                 saveTerrainForRoom(shard, room, terrain);
+            } else if (typeof terrain?.then === "function") {
+                terrain.then((/** @type {string} */ value) => {
+                    if (typeof value === "string") {
+                        saveTerrainForRoom(shard, room, value);
+                    }
+                });
             }
         }
     }
@@ -700,6 +706,8 @@
                         graphics[sealed.bottom ? "lineTo" : "moveTo"](x0, y1);
                         graphics[sealed.left ? "lineTo" : "moveTo"](x0, y0);
                     }
+                    // The map culls this child while it is still empty. Strokes do not clear that flag.
+                    graphics.visible = true;
                 } finally {
                     sealedRenderDepth--;
                     this.rendering = false;

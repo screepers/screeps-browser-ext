@@ -1,13 +1,32 @@
 (() => {
     "use strict";
 
-    const VERSION = "0.1.3";
+    const VERSION = "0.2.0";
 
-    if (!window.ScreepsAdapter) {
+    /**
+     * @param {string} a
+     * @param {string} b
+     */
+    function compareVersion(a, b) {
+        const partsA = a.split(".");
+        const partsB = b.split(".");
+        while (partsA.length < partsB.length) partsA.push("0");
+        while (partsB.length < partsA.length) partsB.push("0");
+        return partsA.reduce((cmp, current, idx) => {
+            if (cmp !== 0) return cmp;
+            if (current !== partsB[idx])
+                return Math.sign(Number(current) - Number(partsB[idx]));
+            return 0;
+        }, 0);
+    }
+
+    const pageWindow = (typeof unsafeWindow !== "undefined") ? unsafeWindow : window;
+    const host = pageWindow.ScreepsAdapter ?? window.ScreepsAdapter;
+    if (!host) {
         throw new Error("screeps-alpha-map.js requires screeps-browser-core.js to be loaded first");
     }
 
-    if (window.ScreepsAdapter.AlphaMap?.VERSION) {
+    if (host.AlphaMap?.VERSION && compareVersion(host.AlphaMap.VERSION, VERSION) >= 0) {
         return;
     }
 
@@ -18,10 +37,10 @@
 
     // --- Constants ---
 
-    /** From @screeps/map constants.js */
+    /** From @screeps/map constants.js. MIN/MAX_SCALE are zoom factors, not the 0–100 slider. */
     AlphaMap.ROOM_SIZE = 50;
-    AlphaMap.TILE_SIZE = 128;
-    AlphaMap.MIN_SCALE = 0.3;
+    AlphaMap.TILE_SIZE = 64;
+    AlphaMap.MIN_SCALE = 0.4;
     AlphaMap.MAX_SCALE = 5;
 
     /** Built-in @screeps/map layer names. */
@@ -34,6 +53,26 @@
         minerals: "minerals",
         visual: "visual",
         decorations: "decorations",
+        claimable: "claimable",
+        power: "power",
+        novice: "novice",
+        respawn: "respawn",
+        available: "available",
+        terminal: "terminal",
+    };
+
+    /**
+     * Stock preference defaults (`preferences.component.ts`).
+     * `highlight` is a layer name (`none`, `claimable`, `power`).
+     * `color` is `badge` or `classic`.
+     */
+    AlphaMap.DEFAULT_PREFERENCES = {
+        units: true,
+        color: "badge",
+        decor: true,
+        claim: true,
+        highlight: "none",
+        visual: true,
     };
 
     /**
@@ -41,14 +80,6 @@
      * Do not use array index after sorting the picker list.
      */
     AlphaMap.DEFAULT_DISPLAY = "owner0";
-
-    /**
-     * @param {unknown} value
-     * @returns {boolean}
-     */
-    function hasQueryValue(value) {
-        return value !== null && value !== undefined && value !== "";
-    }
 
     /** From Screeps client utils.js — default colors for map object types. */
     AlphaMap.COLORS = {
@@ -180,17 +211,42 @@
         }
 
         /** @type {AlphaMap.Pixi} */
-        const pixi = {
+        const pixi = container._pixiCache ?? {
             Texture,
             Container,
             Sprite,
-            Graphics: container._pixiCache?.Graphics ?? graphicsConstructor(container),
             BLEND_MODES: {
                 NORMAL: 0,
                 ADD: 1,
             },
         };
+        pixi.Texture = Texture;
+        pixi.Container = Container;
+        pixi.Sprite = Sprite;
+        pixi.Graphics = pixi.Graphics ?? graphicsInTree(container);
         container._pixiCache = pixi;
+        if (!pixi.Graphics) {
+            startGraphicsProbe(container, pixi);
+        }
+        return pixi;
+    };
+
+    /**
+     * `Graphics` comes from an async visual-layer draw. `getPixi()` returns before that finishes.
+     * @returns {Promise<AlphaMap.Pixi | undefined>}
+     */
+    AlphaMap.ensurePixi = async function () {
+        try {
+            await ScreepsAdapter.waitFor(() => !!AlphaMap.getMapContainer()?.layers?.visual, 50, 5000);
+        } catch {
+            // The visual layer never appeared; the probe below finds no Graphics.
+        }
+        const pixi = AlphaMap.getPixi();
+        const container = AlphaMap.getMapContainer();
+        if (pixi?.Graphics || !container) {
+            return pixi;
+        }
+        await graphicsProbes.get(container);
         return pixi;
     };
 
@@ -205,29 +261,49 @@
     }
 
     /**
+     * @type {WeakMap<AlphaMap.MapContainer, Promise<AlphaMap.Pixi["Graphics"] | undefined>>}
+     */
+    const graphicsProbes = new WeakMap();
+
+    /**
      * PIXI.Graphics is not on `window`. Take it from a live display object, or from one circle
      * the visual layer can build and then throw away.
+     *
+     * `VisualLayer.draw` is async: it builds the graphics, then `@addChild` attaches them on a
+     * microtask. Scanning children in the same turn always misses them.
      * @param {AlphaMap.MapContainer} container
-     * @returns {AlphaMap.Pixi['Graphics'] | undefined}
+     * @param {AlphaMap.Pixi} pixi
      */
-    function graphicsConstructor(container) {
-        for (const layer of Object.values(container.layers)) {
-            const found = graphicsIn(layer.container, 0);
-            if (found) {
-                return found;
-            }
+    function startGraphicsProbe(container, pixi) {
+        if (graphicsProbes.has(container)) {
+            return;
         }
+        const probe = probeVisualGraphics(container).then((Graphics) => {
+            if (Graphics) {
+                pixi.Graphics = Graphics;
+            } else {
+                graphicsProbes.delete(container);
+            }
+            return Graphics;
+        });
+        graphicsProbes.set(container, probe);
+    }
 
+    /**
+     * @param {AlphaMap.MapContainer} container
+     * @returns {Promise<AlphaMap.Pixi["Graphics"] | undefined>}
+     */
+    async function probeVisualGraphics(container) {
         const visual = container.layers.visual;
         if (!visual || typeof visual.draw !== "function") {
             return undefined;
         }
         const children = visual.container.children;
         const before = children.length;
-        /** @type {AlphaMap.Pixi['Graphics'] | undefined} */
+        /** @type {AlphaMap.Pixi["Graphics"] | undefined} */
         let Graphics;
         try {
-            void visual.draw([{
+            await visual.draw([{
                 t: "c",
                 x: 0,
                 y: 0,
@@ -235,9 +311,10 @@
                 s: { radius: 1, fill: 0xffffff, opacity: 0, stroke: null, lineStyle: "solid" },
             }]);
             for (let i = before; i < children.length; i++) {
-                const child = children[i];
-                if (!Graphics && isGraphics(child)) {
-                    Graphics = child.constructor;
+                const found = graphicsIn(children[i], 0);
+                if (found) {
+                    Graphics = found;
+                    break;
                 }
             }
         } catch (err) {
@@ -250,6 +327,20 @@
             }
         }
         return Graphics;
+    }
+
+    /**
+     * @param {AlphaMap.MapContainer} container
+     * @returns {AlphaMap.Pixi["Graphics"] | undefined}
+     */
+    function graphicsInTree(container) {
+        for (const layer of Object.values(container.layers)) {
+            const found = graphicsIn(layer.container, 0);
+            if (found) {
+                return found;
+            }
+        }
+        return undefined;
     }
 
     /**
@@ -310,33 +401,137 @@
 
     // --- Settings ---
 
+    /** Client localStorage keys (`base.component.ts`). Same prefix rules as ScreepsAdapter. */
+    const CLIENT_DISPLAY = "WORLD_MAP_DISPLAY";
+    const CLIENT_SCALE = "WORLD_MAP_SCALE";
+    const CLIENT_INTERVAL = "WORLD_MAP_INTERVAL";
+    const CLIENT_PREFERENCES = "WORLD_MAP_PREFERENCES";
+
+    /** Preference fields the client stores as one object, not URL params. */
+    const PREFERENCE_KEYS = new Set(["units", "color", "decor", "claim", "highlight", "visual"]);
+
+    /**
+     * @returns {AlphaMap.MapPreferences}
+     */
+    AlphaMap.getPreferences = function () {
+        const live = AlphaMap.getBaseComponent()?._preferencesSbj?.getValue?.();
+        if (live) {
+            return { ...AlphaMap.DEFAULT_PREFERENCES, ...live };
+        }
+        const stored = /** @type {Partial<AlphaMap.MapPreferences> | null} */ (
+            ScreepsAdapter.getSetting(CLIENT_PREFERENCES, null)
+        );
+        if (stored && typeof stored === "object") {
+            return { ...AlphaMap.DEFAULT_PREFERENCES, ...stored };
+        }
+        return { ...AlphaMap.DEFAULT_PREFERENCES };
+    };
+
+    /**
+     * @returns {string}
+     */
+    AlphaMap.getInterval = function () {
+        const base = AlphaMap.getBaseComponent();
+        const live = base?.settingsForm?.value?.interval ?? base?._intervalSbj?.getValue?.();
+        if (live) {
+            return live;
+        }
+        return ScreepsAdapter.getSetting(CLIENT_INTERVAL, "180");
+    };
+
     /**
      * Get an alpha map setting.
+     *
+     * `display`, `scale`, `interval`, and the preference fields (`units`, `visual`,
+     * `claim`, `decor`, `color`, `highlight`) read the client's own map settings.
+     * Anything else is an overlay key under `screeps.alpha-map.`.
      *
      * Booleans, numbers, objects, and arrays are coerced back automatically.
      * @param {string} setting
      * @param {any} [defaultValue]
      */
     AlphaMap.getSetting = function (setting, defaultValue) {
+        if (setting === "display") {
+            const base = AlphaMap.getBaseComponent();
+            const live = base?.settingsForm?.value?.display ?? base?._displaySbj?.getValue?.();
+            if (live) {
+                return live;
+            }
+            return ScreepsAdapter.getSetting(CLIENT_DISPLAY, defaultValue ?? AlphaMap.DEFAULT_DISPLAY);
+        }
+        if (setting === "scale") {
+            const live = AlphaMap.getBaseComponent()?._scaleSbj?.getValue?.();
+            if (typeof live === "number") {
+                return live;
+            }
+            return ScreepsAdapter.getSetting(CLIENT_SCALE, defaultValue);
+        }
+        if (setting === "interval") {
+            return AlphaMap.getInterval();
+        }
+        if (PREFERENCE_KEYS.has(setting)) {
+            const prefs = AlphaMap.getPreferences();
+            switch (setting) {
+            case "units": return prefs.units;
+            case "color": return prefs.color;
+            case "decor": return prefs.decor;
+            case "claim": return prefs.claim;
+            case "highlight": return prefs.highlight;
+            case "visual": return prefs.visual;
+            }
+        }
         return ScreepsAdapter.getSetting(`screeps.alpha-map.${setting}`, defaultValue);
     };
 
     /**
      * Save an alpha map setting. Objects, arrays, and numbers are JSON-serialized automatically.
+     *
+     * Map view keys are written to the client's settings and applied on the open map.
      * @param {string} setting
      * @param {any} value
      */
     AlphaMap.setSetting = function (setting, value) {
+        const base = AlphaMap.getBaseComponent();
+        if (setting === "display") {
+            ScreepsAdapter.setSetting(CLIENT_DISPLAY, value);
+            base?._displaySbj?.next?.(value);
+            base?.settingsForm?.patchValue?.({ display: value });
+            return;
+        }
+        if (setting === "scale") {
+            ScreepsAdapter.setSetting(CLIENT_SCALE, value);
+            base?.onChangeScalePercent?.(Number(value));
+            return;
+        }
+        if (setting === "interval") {
+            ScreepsAdapter.setSetting(CLIENT_INTERVAL, value);
+            base?._intervalSbj?.next?.(value);
+            base?.settingsForm?.patchValue?.({ interval: value });
+            return;
+        }
+        if (PREFERENCE_KEYS.has(setting)) {
+            const next = { ...AlphaMap.getPreferences(), [setting]: value };
+            ScreepsAdapter.setSetting(CLIENT_PREFERENCES, next);
+            base?._preferencesSbj?.next?.(next);
+            return;
+        }
         ScreepsAdapter.setSetting(`screeps.alpha-map.${setting}`, value);
     };
 
     // --- Zoom ---
 
+    /**
+     * Quarter-circle of the zoom factor in [MIN_SCALE, MAX_SCALE].
+     * The slider and `_scaleSbj` are 0–100; pixi scale is `zoom * ROOM_SIZE / TILE_SIZE`.
+     */
     AlphaMap.getZoomLevel = function () {
         const container = AlphaMap.getMapContainer();
-        const scale = container?._scaleSbj?.getValue?.() ?? AlphaMap.MIN_SCALE;
+        const rendered = Math.abs(container?._map?.scale?.x ?? 0);
+        const scale = rendered
+            ? rendered * AlphaMap.TILE_SIZE / AlphaMap.ROOM_SIZE
+            : AlphaMap.MIN_SCALE;
         const span = AlphaMap.MAX_SCALE - AlphaMap.MIN_SCALE;
-        const x = scale - AlphaMap.MIN_SCALE;
+        const x = Math.min(span, Math.max(0, scale - AlphaMap.MIN_SCALE));
         return AlphaMap.MAX_SCALE - Math.sqrt(span * span - x * x);
     };
 
@@ -390,6 +585,13 @@
         const base = AlphaMap.getBaseComponent();
         if (!base?.DISPLAY_OPTIONS) {
             return false;
+        }
+
+        // The imported DISPLAY_OPTIONS array is also the next component's default
+        // (`DISPLAY_OPTIONS[1]` is owner0). Mutate a copy.
+        if (!base._displayOptionsOwned) {
+            base.DISPLAY_OPTIONS = base.DISPLAY_OPTIONS.slice();
+            base._displayOptionsOwned = true;
         }
 
         for (const option of _displayOptionRegistrations) {
@@ -546,7 +748,7 @@
             entry._subscriptions.push(subscription);
         }
 
-        const destroySubscription = base._destroySbj.subscribe(() => {
+        const destroySubscription = subscribeUntilDestroy(base, () => {
             for (const subscription of entry._subscriptions ?? []) {
                 subscription.unsubscribe();
             }
@@ -600,9 +802,8 @@
             });
         });
 
-        const destroySubscription = base._destroySbj.subscribe(() => {
+        subscribeUntilDestroy(base, () => {
             scaleSubscription.unsubscribe();
-            destroySubscription.unsubscribe();
             mapContainer._scaleRerenderWired = false;
         });
     }
@@ -700,206 +901,9 @@
         };
     }
 
-    /**
-     * Patch the map container's toggleLayer method to persist layer settings.
-     */
-    function patchToggleLayer() {
-        const mapContainer = AlphaMap.getMapContainer();
-        if (!mapContainer || mapContainer._toggleLayer) {
-            return;
-        }
-
-        // The default implementation updates query parameters but not layer settings.
-        mapContainer._toggleLayer = mapContainer.toggleLayer;
-
-        /**
-         * @param {string} layer
-         * @param {boolean} state
-         */
-        mapContainer.toggleLayer = function (layer, state) {
-            if (layer === AlphaMap.LAYERS.visual) {
-                AlphaMap.setSetting("visual", state);
-            }
-            if (layer === AlphaMap.LAYERS.stats) {
-                AlphaMap.setSetting("claim", state);
-            }
-            if (layer === AlphaMap.LAYERS.units) {
-                AlphaMap.setSetting("units", state);
-                const unitsSbj = AlphaMap.getBaseComponent()?._unitsSbj;
-                if (unitsSbj && unitsSbj.getValue() !== state) {
-                    unitsSbj.next(state);
-                }
-            }
-            mapContainer._toggleLayer?.(layer, state);
-        };
-
-        // Stock showUnits/hideUnits call toggleUnitsLayer when scale crosses the
-        // units restriction (50). Keep that setter stock: routing it through
-        // toggleLayer writes _unitsSbj, and the units$ pipe calls hideUnits then
-        // showUnits, which re-enters here until the tab wedges.
-        mapContainer.toggleStatsLayer = (state) => {
-            mapContainer.toggleLayer(AlphaMap.LAYERS.stats, state);
-        };
-        mapContainer.toggleUsersLayer = (state) => {
-            mapContainer.toggleLayer(AlphaMap.LAYERS.users, state);
-        };
-    }
-
-    /**
-     * Stock preferences push units/claim/visual into `_updateRouteData` as if they
-     * were URL params. Drop them from the query string and apply via toggleLayer
-     * (persistence + units subject live there).
-     * @param {Record<string, unknown>} queryParams
-     */
-    function saveSettingsFromQuery(queryParams) {
-        /**
-         * Stock URL semantics: absent/`null` means on; only explicit false disables.
-         * @param {unknown} value
-         * @returns {boolean}
-         */
-        function isEnabled(value) {
-            return value !== false && value !== "false";
-        }
-
-        if ("units" in queryParams) {
-            AlphaMap.toggleLayer(AlphaMap.LAYERS.units, isEnabled(queryParams.units));
-        }
-        if ("claim" in queryParams) {
-            AlphaMap.toggleLayer(AlphaMap.LAYERS.stats, isEnabled(queryParams.claim));
-        }
-        if ("visual" in queryParams) {
-            AlphaMap.toggleLayer(AlphaMap.LAYERS.visual, isEnabled(queryParams.visual));
-        }
-    }
-
-    /** Stock preference keys that must not live in the alpha map URL. */
-    const SETTINGS_QUERY_KEYS = new Set(["units", "claim", "visual", "color", "decor"]);
-
-    /**
-     * @param {Record<string, unknown>} queryParams
-     * @returns {boolean}
-     */
-    function isSettingsOnlyUpdate(queryParams) {
-        const keys = Object.keys(queryParams);
-        return keys.length > 0 && keys.every((key) => SETTINGS_QUERY_KEYS.has(key));
-    }
-
-    /**
-     * Keep view settings out of the alpha map URL
-     */
-    function patchUpdateRouteData() {
-        const base = AlphaMap.getBaseComponent();
-        if (!base || base.__updateRouteData) {
-            return;
-        }
-
-        base.__updateRouteData = base._updateRouteData;
-
-        /**
-         * @param {string[]} data
-         * @param {Record<string, unknown>} [queryParams]
-         * @this {AlphaMap.BaseComponent}
-         */
-        base._updateRouteData = function (data, queryParams = {}) {
-            saveSettingsFromQuery(queryParams);
-
-            // Merge like stock, but drop preference/settings keys from the query string.
-            /** @type {Record<string, unknown>} */
-            const next = {
-                ...this._route?.snapshot?.queryParams,
-                ...this._queryParams,
-                ...queryParams,
-            };
-            for (const key of SETTINGS_QUERY_KEYS) {
-                delete next[key];
-            }
-
-            // Keep display/scale across room ↔ map (URL is wiped on room views).
-            const displaySource = hasQueryValue(queryParams.display)
-                ? queryParams.display
-                : hasQueryValue(next.display)
-                    ? next.display
-                    : AlphaMap.getSetting("display", AlphaMap.DEFAULT_DISPLAY);
-            next.display = displaySource;
-            AlphaMap.setSetting("display", next.display);
-
-            if (hasQueryValue(queryParams.scale)) {
-                next.scale = queryParams.scale;
-                AlphaMap.setSetting("scale", next.scale);
-            } else if (!hasQueryValue(next.scale)) {
-                const savedScale = AlphaMap.getSetting("scale");
-                if (savedScale !== undefined) {
-                    next.scale = savedScale;
-                }
-            } else {
-                AlphaMap.setSetting("scale", next.scale);
-            }
-
-            this._queryParams = next;
-
-            // Preference-only updates are applied above; do not navigate or the
-            // missing URL keys would re-emit stock defaults and clobber restore.
-            if (isSettingsOnlyUpdate(queryParams)) {
-                return;
-            }
-
-            setTimeout(() => {
-                ScreepsAdapter.runInNgZone(() => {
-                    this._router?.navigate(["..", ...data], {
-                        queryParams: this._queryParams,
-                        relativeTo: this._route,
-                        replaceUrl: true,
-                    });
-                });
-                // Stock subscriptions treat missing units/claim/visual as defaults;
-                // re-assert localStorage after the queryParams emission.
-                setTimeout(() => restoreMapSettings(), 0);
-            });
-        };
-    }
-
-    /**
-     * Restore preference toggles from localStorage (stock client used URL query params).
-     * Also re-apply saved display/scale when the URL lacks them (e.g. after a room view).
-     */
-    function restoreMapSettings() {
-        const base = AlphaMap.getBaseComponent();
-        const mapContainer = AlphaMap.getMapContainer();
-        if (!mapContainer) {
-            return;
-        }
-
-        mapContainer.toggleLayer(AlphaMap.LAYERS.units, AlphaMap.getSetting("units", true));
-        mapContainer.toggleLayer(AlphaMap.LAYERS.visual, AlphaMap.getSetting("visual", true));
-        mapContainer.toggleLayer(AlphaMap.LAYERS.stats, AlphaMap.getSetting("claim", true));
-
-        if (!base) {
-            return;
-        }
-
-        const snapshot = base._route?.snapshot?.queryParams ?? {};
-        if (hasQueryValue(snapshot.display)) {
-            AlphaMap.setSetting("display", snapshot.display);
-        }
-        if (hasQueryValue(snapshot.scale)) {
-            AlphaMap.setSetting("scale", snapshot.scale);
-        }
-
-        const display = hasQueryValue(snapshot.display)
-            ? /** @type {string} */ (snapshot.display)
-            : AlphaMap.getSetting("display", AlphaMap.DEFAULT_DISPLAY);
-        if (!snapshot.display) {
-            base._displaySbj?.next?.(display);
-            base.onChangeDisplayType?.(display);
-            // emitEvent updates the URL via the stock display$ → _updateRouteData pipe
-            base.settingsForm?.patchValue?.({ display });
-        }
-
-        const savedScale = AlphaMap.getSetting("scale");
-        if (savedScale !== undefined && !hasQueryValue(snapshot.scale)) {
-            base.onChangeScalePercent?.(Number(savedScale));
-        }
-    }
+    // The client stores units/visual/claim/decor/color/highlight, plus display,
+    // scale, and interval. Writing those from toggleLayer treated claim as the
+    // stats layer, and zoom-driven units toggles re-entered `_unitsSbj`.
 
     // --- Preferences ---
 
@@ -914,6 +918,7 @@
             return;
         }
         _preferenceCheckboxes.push(options);
+        injectPreferenceCheckboxes();
     };
 
     /**
@@ -935,8 +940,6 @@
         if (!form) {
             return;
         }
-
-        syncPreferencesFormFromSettings();
 
         const ngContentAttr = getPreferencesNgContentAttr(form);
 
@@ -973,43 +976,62 @@
     }
 
     /**
-     * Stock preferences read units/claim/visual from the URL; point them at localStorage instead.
+     * @param {Node} node
+     * @returns {boolean}
      */
-    function syncPreferencesFormFromSettings() {
-        const el = document.querySelector("app-world-preferences");
-        if (!el) {
-            return;
+    function isPreferencesNode(node) {
+        if (node.nodeType !== Node.ELEMENT_NODE) {
+            return false;
         }
-        // @ts-expect-error ng is injected by the Screeps client
-        const prefs = ng.probe(el)?.componentInstance;
-        if (!prefs?.paramsForm?.patchValue) {
-            return;
-        }
-        prefs.paramsForm.patchValue(
-            {
-                units: AlphaMap.getSetting("units", true),
-                visual: AlphaMap.getSetting("visual", true),
-                claim: AlphaMap.getSetting("claim", true),
-            },
-            { emitEvent: false },
-        );
+        const el = /** @type {Element} */ (node);
+        return el.matches("app-world-preferences, app-world-preferences *")
+            || !!el.querySelector("app-world-preferences");
     }
 
+    let preferenceDialogWatchInstalled = false;
+
     /**
-     * Patch the base component's showWorldPreferences method to inject custom alpha map settings.
+     * The settings gear opens a MatDialog (`app-world-preferences`). The dialog
+     * content is not in the map template, so watch for it instead of relying on
+     * a wrap of `showWorldPreferences` being the function the click calls.
+     */
+    function watchPreferenceDialog() {
+        if (preferenceDialogWatchInstalled || !document.body) {
+            return;
+        }
+        preferenceDialogWatchInstalled = true;
+
+        const observer = new MutationObserver((records) => {
+            for (const record of records) {
+                for (const node of record.addedNodes) {
+                    if (isPreferencesNode(node)) {
+                        injectPreferenceCheckboxes();
+                        return;
+                    }
+                }
+            }
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+    }
+
+    let showWorldPreferencesPatched = false;
+
+    /**
+     * Patch the shared prototype. An own-property wrap on one instance is skipped
+     * when the map component is created again without a route-segment change.
      */
     function patchShowWorldPreferences() {
         const base = AlphaMap.getBaseComponent();
-        if (!base || base._alphaMapPreferencesPatched) {
+        const proto = base && Object.getPrototypeOf(base);
+        if (showWorldPreferencesPatched || typeof proto?.showWorldPreferences !== "function") {
             return;
         }
-        base._alphaMapPreferencesPatched = true;
-        const origShowWorldPreferences = base.showWorldPreferences.bind(base);
-        base.showWorldPreferences = function () {
-            origShowWorldPreferences();
-            ScreepsAdapter.$timeout(() => {
-                injectPreferenceCheckboxes();
-            });
+        showWorldPreferencesPatched = true;
+        const origShowWorldPreferences = proto.showWorldPreferences;
+        proto.showWorldPreferences = function () {
+            const result = origShowWorldPreferences.apply(this, arguments);
+            injectPreferenceCheckboxes();
+            return result;
         };
     }
 
@@ -1019,17 +1041,72 @@
      * Install core alpha-map patches each time the view is active.
      */
     function installCorePatches() {
-        applyDisplayOptions();
+        const base = AlphaMap.getBaseComponent();
+        // Overlays still unsubscribe on `_destroySbj`. The client renamed it to `destroy$`.
+        if (base && !base._destroySbj && base.destroy$) {
+            base._destroySbj = base.destroy$;
+        }
+        ScreepsAdapter.runInNgZone(() => {
+            applyDisplayOptions();
+        });
         ensureWiredLayerToggle();
-        patchToggleLayer();
-        patchUpdateRouteData();
-        restoreMapSettings();
         patchShowWorldPreferences();
     }
 
     /**
-     * Run callback each time the alpha map view is active. Do not retain map handles
-     * from the callback — use AlphaMap getters at point of use instead.
+     * @param {AlphaMap.BaseComponent} base
+     * @param {() => void} fn
+     * @returns {{ unsubscribe(): void }}
+     */
+    function subscribeUntilDestroy(base, fn) {
+        const destroy$ = base.destroy$ ?? base._destroySbj;
+        if (!destroy$?.subscribe) {
+            return { unsubscribe() {} };
+        }
+        return destroy$.subscribe(fn);
+    }
+
+    /**
+     * `top.map2shard` is the name overlays already use. The client now registers
+     * that map as `top.game-world-map`, or `top.game-world-map2` when the legacy
+     * map occupies `/map`.
+     * @param {string} name
+     * @returns {string}
+     */
+    function aliasSegmentName(name) {
+        const legacy = !!localStorage.getItem("USE_LEGACY_WORLD_MAP");
+        if (name === "top.map2shard") {
+            return legacy ? "top.game-world-map2" : "top.game-world-map";
+        }
+        if (name === "top.map2") {
+            return legacy ? "top.game-world-map2-no-shard" : "top.game-world-map-no-shard";
+        }
+        return name;
+    }
+
+    function installSegmentAlias() {
+        const segment = ScreepsAdapter.$routeSegment;
+        if (!segment || segment._alphaMapUrlPatched) {
+            return;
+        }
+        const orig = segment.getSegmentUrl.bind(segment);
+        segment.getSegmentUrl = function (name, params) {
+            const mapped = aliasSegmentName(name);
+            if (mapped !== name) {
+                try {
+                    return orig(mapped, params);
+                } catch {
+                    // Older clients still register top.map2shard directly.
+                }
+            }
+            return orig(name, params);
+        };
+        segment._alphaMapUrlPatched = true;
+    }
+
+    /**
+     * Run callback each time the alpha map view is active, after `Graphics` has been probed.
+     * Do not retain map handles from the callback — use AlphaMap getters at point of use instead.
      * @param {() => void | Promise<void>} callback
      */
     AlphaMap.ready = function (callback) {
@@ -1039,14 +1116,20 @@
                     return;
                 }
                 await ScreepsAdapter.waitFor(() => !!AlphaMap.getMapComponent());
+                await AlphaMap.ensurePixi();
                 await callback();
             });
         });
     };
 
+    ScreepsAdapter.ready(() => {
+        installSegmentAlias();
+        watchPreferenceDialog();
+    });
+
     AlphaMap.ready(() => {
         installCorePatches();
     });
 
-    ScreepsAdapter.AlphaMap = AlphaMap;
+    host.AlphaMap = AlphaMap;
 })();

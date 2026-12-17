@@ -1,19 +1,19 @@
 // ==UserScript==
 // @name        Screeps diplomacy overlay
 // @namespace   https://screeps.com/
-// @version     0.3.3
+// @version     0.4.1
 // @author      James Cook
 // @description Overlay diplomacy relations on the world map
 // @run-at      document-ready
-// @require     https://screepers.github.io/screeps-browser-ext/screeps-browser-core.js?v=1796444262662
-// @require     https://screepers.github.io/screeps-browser-ext/screeps-alpha-map.js?v=1796444262662
+// @require     https://screepers.github.io/screeps-browser-ext/screeps-browser-core.js?v=1797509831876
+// @require     https://screepers.github.io/screeps-browser-ext/screeps-alpha-map.js?v=1797509831876
 // @match       https://screeps.com/a/*
 // @match       https://screeps.com/ptr/*
 // @match       https://screeps.com/season/*
 // @include     /^http://[^/]*?\.localhost:[^/]*?/\(.*?\)/.*?$/
 // @icon        https://www.google.com/s2/favicons?sz=64&domain=screeps.com
-// @updateURL   https://screepers.github.io/screeps-browser-ext/diplomacy-overlay.user.js?v=1796444262662
-// @downloadURL https://screepers.github.io/screeps-browser-ext/diplomacy-overlay.user.js?v=1796444262662
+// @updateURL   https://screepers.github.io/screeps-browser-ext/diplomacy-overlay.user.js?v=1797509831876
+// @downloadURL https://screepers.github.io/screeps-browser-ext/diplomacy-overlay.user.js?v=1797509831876
 // ==/UserScript==
 
 
@@ -474,9 +474,99 @@ function bindRoomStatsMonitor() {
 }
 
 const DIPLOMACY_LAYER = "diplomacy-units";
+const DIPLOMACY_COLOR = "diplomacy";
 
 function diplomacyUnitsEnabled() {
-    return ScreepsAdapter.getSetting("diplomacyUnits", true);
+    const prefs = ScreepsAdapter.AlphaMap.getPreferences();
+    return prefs.color === DIPLOMACY_COLOR && !!prefs.units;
+}
+
+/**
+ * `app-select` lists `COLOR_OPTIONS` (`badge`, `classic`). Diplomacy is one more entry.
+ */
+function addDiplomacyColorOption() {
+    const el = document.querySelector("app-world-preferences");
+    if (!el || typeof ng === "undefined" || !ng.probe) {
+        return;
+    }
+    const probe = ng.probe(el);
+    const options = probe?.componentInstance?.COLOR_OPTIONS;
+    if (!options || options.some((option) => option.value === DIPLOMACY_COLOR)) {
+        return;
+    }
+    options.push({ name: "Diplomacy", value: DIPLOMACY_COLOR });
+    try {
+        probe.injector.get(ng.coreTokens.ChangeDetectorRef).detectChanges();
+    } catch {
+        // The dialog is mid-check. The option is on the array for the next turn.
+    }
+}
+
+let diplomacyColorOptionWatchInstalled = false;
+
+function watchDiplomacyColorOption() {
+    if (diplomacyColorOptionWatchInstalled || !document.body) {
+        return;
+    }
+    diplomacyColorOptionWatchInstalled = true;
+
+    const observer = new MutationObserver((records) => {
+        for (const record of records) {
+            for (const node of record.addedNodes) {
+                if (node.nodeType !== Node.ELEMENT_NODE) {
+                    continue;
+                }
+                const added = /** @type {Element} */ (node);
+                if (added.matches("app-world-preferences, app-world-preferences *")
+                    || added.querySelector("app-world-preferences")) {
+                    ScreepsAdapter.$timeout(() => addDiplomacyColorOption());
+                    return;
+                }
+            }
+        }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+}
+
+/**
+ * The map calls `showUnits` again when zoom crosses the detail threshold.
+ * While Diplomacy is the selected color, that would paint badge units on top.
+ * @param {AlphaMap.BaseComponent | undefined} base
+ */
+function patchDiplomacyShowUnits(base) {
+    if (!base || base._diplomacyShowUnitsPatched || typeof base.showUnits !== "function") {
+        return;
+    }
+    base._diplomacyShowUnitsPatched = true;
+    const showUnits = base.showUnits.bind(base);
+    base.showUnits = function () {
+        if (diplomacyUnitsEnabled()) {
+            return;
+        }
+        return showUnits();
+    };
+}
+
+/**
+ * @param {AlphaMap.BaseComponent | undefined} base
+ */
+function watchDiplomacyColor(base) {
+    if (!base?._preferencesSbj || base._diplomacyColorWatched) {
+        applyAlphaMapDiplomacyUnits(diplomacyUnitsEnabled());
+        return;
+    }
+    base._diplomacyColorWatched = true;
+    /** @type {boolean | undefined} */
+    let applied;
+    const prefsSub = base._preferencesSbj.subscribe(() => {
+        const enabled = diplomacyUnitsEnabled();
+        if (applied === enabled) {
+            return;
+        }
+        applied = enabled;
+        applyAlphaMapDiplomacyUnits(enabled);
+    });
+    base._destroySbj?.subscribe(() => prefsSub.unsubscribe());
 }
 
 /**
@@ -498,7 +588,7 @@ function roomNamesInBound(bound) {
  * @param {string} room
  */
 function destroyDiplomacyRoomSprite(layer, room) {
-    if (layer.hasRoom(room)) {
+    if (layer.hasRoomSprite(room)) {
         layer.destroyRoomSprite(room, true);
     }
 }
@@ -596,16 +686,6 @@ function installAlphaMapDiplomacyLayer() {
 
     const { AlphaMap } = ScreepsAdapter;
 
-    AlphaMap.registerPreferenceCheckbox({
-        id: "diplomacy-units",
-        label: "Diplomacy units overlay",
-        getValue: diplomacyUnitsEnabled,
-        onChange: (enabled) => {
-            ScreepsAdapter.setSetting("diplomacyUnits", enabled);
-            applyAlphaMapDiplomacyUnits(enabled);
-        },
-    });
-
     AlphaMap.ready(() => {
         ensureDiplomacyData(() => {
             const users$ = AlphaMap.getBaseComponent()?._drawMapUsersSbj.asObservable();
@@ -697,6 +777,7 @@ function installAlphaMapDiplomacyLayer() {
 
             const mapContainer = AlphaMap.getMapContainer();
             const base = AlphaMap.getBaseComponent();
+            patchDiplomacyShowUnits(base);
             if (mapContainer?.scale$ && base) {
                 let zoomRedrawScheduled = false;
                 const scaleSubscription = mapContainer.scale$.subscribe(() => {
@@ -721,7 +802,7 @@ function installAlphaMapDiplomacyLayer() {
                 base._destroySbj.subscribe(() => scaleSubscription.unsubscribe());
             }
 
-            applyAlphaMapDiplomacyUnits(diplomacyUnitsEnabled());
+            watchDiplomacyColor(base);
         });
     });
 }
@@ -752,5 +833,6 @@ ScreepsAdapter.ready(() => {
     });
 
     ScreepsAdapter.onRoomChange(bindRoomStatsMonitor);
+    watchDiplomacyColorOption();
     installAlphaMapDiplomacyLayer();
 });

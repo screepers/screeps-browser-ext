@@ -1,22 +1,22 @@
 // ==UserScript==
 // @name        Screeps alliance overlay
 // @namespace   https://screeps.com/
-// @version     0.3.5
+// @version     0.4.0
 // @author      James Cook
 // @description Overlay alliance relations on the world map
 // @run-at      document-ready
 // @grant       GM.xmlHttpRequest
-// @require     http://www.leagueofautomatednations.com/static/js/vendor/randomColor.js?v=1796444262659
-// @require     https://screepers.github.io/screeps-browser-ext/screeps-browser-core.js?v=1796444262659
-// @require     https://screepers.github.io/screeps-browser-ext/screeps-alpha-map.js?v=1796444262659
+// @require     http://www.leagueofautomatednations.com/static/js/vendor/randomColor.js?v=1797509831873
+// @require     https://screepers.github.io/screeps-browser-ext/screeps-browser-core.js?v=1797509831873
+// @require     https://screepers.github.io/screeps-browser-ext/screeps-alpha-map.js?v=1797509831873
 // @connect     www.leagueofautomatednations.com
 // @match       https://screeps.com/a/*
 // @match       https://screeps.com/ptr/*
 // @match       https://screeps.com/season/*
 // @include     /^http://[^/]*?\.localhost:[^/]*?/\(.*?\)/.*?$/
 // @icon        https://www.google.com/s2/favicons?sz=64&domain=screeps.com
-// @updateURL   https://screepers.github.io/screeps-browser-ext/alliance-overlay.user.js?v=1796444262659
-// @downloadURL https://screepers.github.io/screeps-browser-ext/alliance-overlay.user.js?v=1796444262659
+// @updateURL   https://screepers.github.io/screeps-browser-ext/alliance-overlay.user.js?v=1797509831873
+// @downloadURL https://screepers.github.io/screeps-browser-ext/alliance-overlay.user.js?v=1797509831873
 // ==/UserScript==
 
 
@@ -39,11 +39,11 @@ const allianceLogoTextureSet = new Set();
  * @param {string} room
  */
 function destroyAllianceRoomSprite(layer, room) {
-    if (!layer.hasRoom(room)) {
+    if (!layer.hasRoomSprite(room)) {
         return;
     }
 
-    const sprite = layer.getRoomSprite(room);
+    const sprite = layer._cache.get(room);
     const baseTexture = sprite?.texture?.baseTexture;
     const keepBaseTexture = baseTexture && allianceLogoTextureSet.has(baseTexture);
 
@@ -726,7 +726,13 @@ function addAllianceToInfoOverlay() {
         </div>";
 
     let mapFloatElem = angular.element(".map-float-info");
+    if (!mapFloatElem.length || !mapFloatElem.injector()) {
+        return;
+    }
     let compiledContent = DomHelper.generateCompiledElement(mapFloatElem, content);
+    if (!compiledContent) {
+        return;
+    }
     $(compiledContent).insertAfter($(mapFloatElem).children(".owner")[0]);
 }
 
