@@ -133,7 +133,11 @@ declare var ScreepsAdapter: {
 
     /**
      * Listen for changes to the main screeps view.
-     * Examples: top.game-room, top.game-world-map, etc.
+     * Examples: top.game-room, top.game-world-map, top.map2shard, etc.
+     *
+     * Both maps use the segment name `top.game-world-map`. The new map is
+     * reported as `top.map2shard` from the hash path (`/map`, or `/map2` while
+     * `USE_LEGACY_WORLD_MAP` is set). `top.game-world-map` is the legacy map.
      *
      * For backward-compatibility purposes, the previous names used as view names are still
      * supported, but not recommended: roomEntered, scriptClick, consoleClick, worldMapEntered, gameLobby
@@ -211,6 +215,8 @@ declare var ScreepsAdapter: {
         name: string;
         $routeParams: Record<string, string>;
         getSegmentUrl(route: string, param?: any): string;
+        /** @internal set when alpha-map aliases `top.map2shard` onto the current map route */
+        _alphaMapUrlPatched?: boolean;
     };
     $timeout(callback: () => void, timeout: number = undefined);
 

@@ -30,6 +30,19 @@ declare namespace AlphaMap {
         blendMode?: number;
     }
 
+    /**
+     * Client map preferences (`WORLD_MAP_PREFERENCES`).
+     * `highlight` is `none`, `claimable`, or `power`. `color` is `badge` or `classic`.
+     */
+    interface MapPreferences {
+        units: boolean;
+        color: string;
+        decor: boolean;
+        claim: boolean;
+        highlight: string;
+        visual: boolean;
+    }
+
     /** `@screeps/map` uses Pixi 5.3.12. `window.PIXI` is the room renderer's v7 and is not this class. */
     type MapGraphics = PIXI.Graphics;
 
@@ -86,8 +99,9 @@ declare namespace AlphaMap {
 
         setRenderer(renderer: any): void;
 
-        hasRoom(room: string): boolean;
-        getRoomSprite(room: string): PIXI.Sprite;
+        hasRoomSprite(room: string): boolean;
+        /** @internal Room sprite cache. */
+        _cache: Map<string, PIXI.Sprite>;
 
         createRoomSprite(room: string, texture?: PIXI.Texture): PIXI.Sprite;
         destroyRoomSprite(room: string, options?: boolean | null | { texture?: boolean; baseTexture?: boolean }): void;
@@ -115,8 +129,10 @@ declare namespace AlphaMap {
 
     /** Terrain the alpha map has already decoded for a room. Promises are in-flight lookups. */
     interface RoomsService {
-        rooms: Record<string, string | Promise<string> | undefined>;
+        /** Terrain promises, keyed by room. The string is the resolved value, not the stored one. */
+        terrains: Record<string, string | Promise<string> | undefined>;
         setRoomTerrain(room: string, terrain: string): void;
+        hasRoomTerrain?(room: string): boolean;
     }
 
     interface MapContainer {
@@ -134,7 +150,7 @@ declare namespace AlphaMap {
         _scaleRerenderWired?: boolean;
         _toggleLayer?: (layer: string, state: boolean) => void;
         _alphaMapToggleLayerPatched?: boolean;
-        /** @internal alpha map zoom (0.3–5) */
+        /** @internal slider position 0–100; rendered zoom is on `_map.scale` */
         _scaleSbj?: BehaviorSubject<number>;
         scale$?: Observable<number>;
         bound$?: Observable<any>;
@@ -175,6 +191,8 @@ declare namespace AlphaMap {
     interface BaseComponent {
         /** @internal patched by screeps-alpha-map.js */
         _alphaMapPreferencesPatched?: boolean;
+        /** @internal set once DISPLAY_OPTIONS is a component-local copy */
+        _displayOptionsOwned?: boolean;
         DISPLAY_OPTIONS?: DisplayOption[];
         showWorldPreferences(): void;
         isUnitsVisible?: boolean;
@@ -190,21 +208,27 @@ declare namespace AlphaMap {
         _route?: { snapshot?: { queryParams?: Record<string, unknown> } };
         _router?: { navigate(commands: unknown[], extras?: Record<string, unknown>): void };
         settingsForm?: {
-            value?: { shard?: string; display?: string };
+            value?: { shard?: string; display?: string; interval?: string };
             patchValue?(value: Record<string, unknown>, options?: { emitEvent?: boolean }): void;
             controls?: {
                 shard?: { value?: string };
                 display?: { value?: string; valueChanges: Observable<string> };
+                interval?: { value?: string; valueChanges: Observable<string> };
             };
         };
 
         _unitsSbj?: BehaviorSubject<boolean>;
         _unitsRestrictedSbj?: BehaviorSubject<boolean>;
         _scaleSbj?: BehaviorSubject<number>;
+        _preferencesSbj?: BehaviorSubject<MapPreferences>;
         _drawMapUsersSbj: Subject<any>;
         _drawMapStatsSbj: Subject<any>;
         _displaySbj?: BehaviorSubject<string>;
+        _intervalSbj?: BehaviorSubject<string>;
         _updateStatsSbj: Subject<void>;
+        /** Client field. `installCorePatches` also assigns this to `_destroySbj`. */
+        destroy$?: Subject<void>;
+        /** Destroy signal. Aliased from `destroy$` on the current client. */
         _destroySbj: Subject<void>;
     }
 
@@ -226,9 +250,16 @@ declare namespace AlphaMap {
             minerals: string;
             visual: string;
             decorations: string;
+            claimable: string;
+            power: string;
+            novice: string;
+            respawn: string;
+            available: string;
+            terminal: string;
         };
         /** Stock default display layer id (`owner0`); not tied to picker sort order. */
         DEFAULT_DISPLAY: DisplayLayerId;
+        DEFAULT_PREFERENCES: MapPreferences;
         COLORS: Record<string, RGBColor> & Partial<Record<ObjectType, RGBColor>>;
 
         // --- Component accessors ---
@@ -242,12 +273,18 @@ declare namespace AlphaMap {
         getDisplayLayer$(): Observable<DisplayLayerId> | undefined;
         markDirty(): void;
         getPixi(): Pixi | undefined;
+        /** Resolves once `getPixi().Graphics` has been probed from the visual layer. */
+        ensurePixi(): Promise<Pixi | undefined>;
         getLayerClass(): new (name: string) => Layer;
 
         // --- Settings ---
 
         getSetting<T = string>(name: string, defaultValue?: T): T;
         setSetting(name: string, value: unknown): void;
+        /** Units, colors, decorations, novice/respawn, highlight, and visuals. */
+        getPreferences(): MapPreferences;
+        /** Stat window for interval displays (`8`, `180`, `1440`). */
+        getInterval(): string;
 
         // --- Zoom ---
 

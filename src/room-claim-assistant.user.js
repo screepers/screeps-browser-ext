@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Screeps room claim assistant
 // @namespace   https://screeps.com/
-// @version     0.2.2
+// @version     0.3.0
 // @author      James Cook
 // @description Assist with room claiming by showing claim stats on the map
 // @run-at      document-ready
@@ -317,7 +317,7 @@ function getClaimStateTexture(state) {
  * @param {string} room
  */
 function destroyClaimRoomSprite(layer, room) {
-    if (layer.hasRoom(room)) {
+    if (layer.hasRoomSprite(room)) {
         // Keep shared claimStateTextures — Layer.clear()/destroy() use destroy(true).
         layer.destroyRoomSprite(room, false);
     }
@@ -330,13 +330,8 @@ function destroyClaimRoomSprite(layer, room) {
  * @param {AlphaMap.Layer} layer
  */
 function clearClaimAssistSprites(layer) {
-    const cache = /** @type {{ _cache?: Record<string, unknown> }} */ (layer)._cache;
-    if (!cache) {
-        layer.clear();
-        return;
-    }
-
-    for (const room of Object.keys(cache)) {
+    const rooms = [...layer._cache.keys()];
+    for (const room of rooms) {
         destroyClaimRoomSprite(layer, room);
     }
 }

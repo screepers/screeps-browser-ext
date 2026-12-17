@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Screeps diplomacy overlay
 // @namespace   https://screeps.com/
-// @version     0.3.3
+// @version     0.4.0
 // @author      James Cook
 // @description Overlay diplomacy relations on the world map
 // @run-at      document-ready
@@ -489,7 +489,7 @@ function roomNamesInBound(bound) {
  * @param {string} room
  */
 function destroyDiplomacyRoomSprite(layer, room) {
-    if (layer.hasRoom(room)) {
+    if (layer.hasRoomSprite(room)) {
         layer.destroyRoomSprite(room, true);
     }
 }

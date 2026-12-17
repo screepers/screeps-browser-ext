@@ -1,7 +1,7 @@
 (() => {
     "use strict";
 
-    const VERSION = "0.6.3";
+    const VERSION = "0.7.0";
 
     /**
      * @param {string} a
@@ -88,8 +88,12 @@
      * @param {string} content
      */
     DomHelper.generateCompiledElement = function(parent, content) {
-        let $scope = parent.scope();
-        let $compile = parent.injector().get("$compile");
+        const $scope = parent?.scope?.();
+        const injector = parent?.injector?.();
+        if (!$scope || !injector) {
+            return null;
+        }
+        const $compile = injector.get("$compile");
         return $compile(content)($scope);
     }
     expose("DomHelper", DomHelper);
@@ -128,11 +132,41 @@
     ScreepsAdapter.currentView = null;
 
     /**
+     * Both maps register the segment name `top.game-world-map`. The hash path
+     * is what differs: `/map` is the new map unless `USE_LEGACY_WORLD_MAP` is
+     * set, in which case the new map is `/map2`.
+     * @param {string} viewName
+     * @returns {string}
+     */
+    function presentMapView(viewName) {
+        if (!viewName || !viewName.startsWith("top.game-world-map") && viewName !== "top.map2" && viewName !== "top.map2shard") {
+            return viewName;
+        }
+        const hash = location.hash.replace(/^#!/, "");
+        const query = hash.indexOf("?");
+        const path = query === -1 ? hash : hash.slice(0, query);
+        const onMap2 = path === "/map2" || path.startsWith("/map2/");
+        const onMap = !onMap2 && (path === "/map" || path.startsWith("/map/"));
+        if (!onMap && !onMap2) {
+            return viewName;
+        }
+        const legacyFlag = !!localStorage.getItem("USE_LEGACY_WORLD_MAP");
+        const alpha = legacyFlag ? onMap2 : onMap;
+        const noShard = path === "/map" || path === "/map2";
+        if (alpha) {
+            return noShard ? "top.map2" : "top.map2shard";
+        }
+        return noShard ? "top.game-world-map-no-shard" : "top.game-world-map";
+    }
+
+    /**
      * @param {string} newViewName
      * @param {string} oldViewName
      * @returns
      */
     function notifyViewWatchers(newViewName, oldViewName) {
+        newViewName = presentMapView(newViewName);
+        oldViewName = presentMapView(oldViewName);
         /**
         * Compatibility with the old Tutorial-based interception.
         * Tutorial trigger names:
@@ -183,7 +217,11 @@
 
     /**
      * Listen for changes to the main screeps view.
-     * Examples: top.game-room, top.game-world-map, etc.
+     * Examples: top.game-room, top.game-world-map, top.map2shard, etc.
+     *
+     * Both maps use the segment name `top.game-world-map`. The new map is
+     * reported as `top.map2shard` based on the hash (`/map`, or `/map2` when
+     * `USE_LEGACY_WORLD_MAP` is set). `top.game-world-map` is the legacy map.
      *
      * For backward-compatibility purposes, the previous names used as view names are still
      * supported, but not recommended: roomEntered, scriptClick, consoleClick, worldMapEntered, gameLobby

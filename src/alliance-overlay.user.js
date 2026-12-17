@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Screeps alliance overlay
 // @namespace   https://screeps.com/
-// @version     0.3.5
+// @version     0.4.0
 // @author      James Cook
 // @description Overlay alliance relations on the world map
 // @run-at      document-ready
@@ -30,11 +30,11 @@ const allianceLogoTextureSet = new Set();
  * @param {string} room
  */
 function destroyAllianceRoomSprite(layer, room) {
-    if (!layer.hasRoom(room)) {
+    if (!layer.hasRoomSprite(room)) {
         return;
     }
 
-    const sprite = layer.getRoomSprite(room);
+    const sprite = layer._cache.get(room);
     const baseTexture = sprite?.texture?.baseTexture;
     const keepBaseTexture = baseTexture && allianceLogoTextureSet.has(baseTexture);
 
@@ -717,7 +717,13 @@ function addAllianceToInfoOverlay() {
         </div>";
 
     let mapFloatElem = angular.element(".map-float-info");
+    if (!mapFloatElem.length || !mapFloatElem.injector()) {
+        return;
+    }
     let compiledContent = DomHelper.generateCompiledElement(mapFloatElem, content);
+    if (!compiledContent) {
+        return;
+    }
     $(compiledContent).insertAfter($(mapFloatElem).children(".owner")[0]);
 }
 

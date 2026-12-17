@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Screeps wall overlay
 // @namespace   https://screeps.com/
-// @version     0.1.0
+// @version     0.2.0
 // @author      Etienne Samson
 // @description Mark fully walled room edges on the world map. The alpha map must have been opened first; this script only reads the terrain cache it leaves behind.
 // @run-at      document-ready
@@ -304,9 +304,15 @@
             if (terrainByShard.get(shard)?.get(room) !== undefined) {
                 continue;
             }
-            const terrain = service.rooms[room];
+            const terrain = service.terrains[room];
             if (typeof terrain === "string") {
                 saveTerrainForRoom(shard, room, terrain);
+            } else if (typeof terrain?.then === "function") {
+                terrain.then((/** @type {string} */ value) => {
+                    if (typeof value === "string") {
+                        saveTerrainForRoom(shard, room, value);
+                    }
+                });
             }
         }
     }
@@ -691,6 +697,8 @@
                         graphics[sealed.bottom ? "lineTo" : "moveTo"](x0, y1);
                         graphics[sealed.left ? "lineTo" : "moveTo"](x0, y0);
                     }
+                    // The map culls this child while it is still empty. Strokes do not clear that flag.
+                    graphics.visible = true;
                 } finally {
                     sealedRenderDepth--;
                     this.rendering = false;
