@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Screeps room claim assistant
 // @namespace   https://screeps.com/
-// @version     0.3.0
+// @version     0.3.1
 // @author      James Cook
 // @description Assist with room claiming by showing claim stats on the map
 // @run-at      document-ready
@@ -354,7 +354,44 @@ function drawClaimRoom(layer, room, state) {
 }
 
 function claimAssistActive() {
-    return ScreepsAdapter.AlphaMap.getDisplayLayer() === "claim0";
+    const { AlphaMap } = ScreepsAdapter;
+    return AlphaMap.getPreferences().highlight === AlphaMap.LAYERS.claimable;
+}
+
+/** @type {WeakSet<AlphaMap.MapContainer>} */
+const stockClaimableSuppressed = new WeakSet();
+
+/**
+ * Highlight → Claimable rooms turns the stock tint layer on. Keep that layer off
+ * and draw the assistant instead.
+ * @param {AlphaMap.MapContainer | undefined} mapContainer
+ */
+function suppressStockClaimable(mapContainer) {
+    if (!mapContainer || stockClaimableSuppressed.has(mapContainer)) {
+        return;
+    }
+    stockClaimableSuppressed.add(mapContainer);
+    const toggleLayer = mapContainer.toggleLayer.bind(mapContainer);
+    mapContainer.toggleLayer = function (layerName, renderable) {
+        if (layerName === ScreepsAdapter.AlphaMap.LAYERS.claimable && claimAssistActive()) {
+            renderable = false;
+        }
+        return toggleLayer(layerName, renderable);
+    };
+}
+
+/**
+ * The assistant used to be a display mode named Claimable (`claim0`). That mode is the highlight now.
+ */
+function migrateClaimDisplayToHighlight() {
+    const { AlphaMap } = ScreepsAdapter;
+    if (AlphaMap.getDisplayLayer() !== "claim0") {
+        return;
+    }
+    AlphaMap.setSetting("display", AlphaMap.DEFAULT_DISPLAY);
+    if (!claimAssistActive()) {
+        AlphaMap.setSetting("highlight", AlphaMap.LAYERS.claimable);
+    }
 }
 
 /**
@@ -373,6 +410,9 @@ function syncClaimAssistLayer() {
     const enabled = claimAssistActive();
     const layer = AlphaMap.getMap()?.getLayer(CLAIM_LAYER);
 
+    if (enabled) {
+        AlphaMap.getMapContainer()?.toggleLayer(AlphaMap.LAYERS.claimable, false);
+    }
     AlphaMap.toggleLayer(CLAIM_LAYER, enabled);
     if (enabled) {
         AlphaMap.refresh();
@@ -392,8 +432,6 @@ function installAlphaMapClaimLayer() {
     alphaMapClaimLayerInstalled = true;
 
     const { AlphaMap } = ScreepsAdapter;
-
-    AlphaMap.registerDisplayOption({ name: "Claimable", value: "claim0" });
 
     void GM.getValue("ignoreSigns", false).then((value) => {
         ignoreSignsEnabled = value;
@@ -567,17 +605,16 @@ function installAlphaMapClaimLayer() {
             { insertBefore: AlphaMap.LAYERS.users },
         );
 
+        migrateClaimDisplayToHighlight();
+        suppressStockClaimable(AlphaMap.getMapContainer());
         syncClaimAssistLayer();
 
-        const display$ = AlphaMap.getDisplayLayer$();
         const base = AlphaMap.getBaseComponent();
-        if (display$ && base) {
-            const displaySubscription = display$.subscribe(() => {
+        if (base?._preferencesSbj) {
+            const prefsSub = base._preferencesSbj.subscribe(() => {
                 syncClaimAssistLayer();
             });
-            base._destroySbj.subscribe(() => {
-                displaySubscription.unsubscribe();
-            });
+            base._destroySbj.subscribe(() => prefsSub.unsubscribe());
         }
     });
 }
@@ -605,14 +642,6 @@ ScreepsAdapter.ready(() => {
     `);
 
     ScreepsAdapter.onViewChange(function(view) {
-        if (view === "top.map2shard") {
-            void (async () => {
-                await ScreepsAdapter.waitFor(() => ScreepsAdapter.AlphaMap.registerDisplayOption({
-                    name: "Claimable",
-                    value: "claim0",
-                }));
-            })();
-        }
         if (view === "top.game-world-map") {
             interceptClaim0StatsRequest();
             ScreepsAdapter.$timeout(async () => {
