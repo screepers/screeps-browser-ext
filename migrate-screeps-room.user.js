@@ -11,8 +11,8 @@
 // @match       https://screeps.com/season/*
 // @include     /^http://[^/]*?\.localhost:[^/]*?/\(.*?\)/.*?$/
 // @icon        https://www.google.com/s2/favicons?sz=64&domain=screeps.com
-// @updateURL   https://screepers.github.io/screeps-browser-ext/migrate-screeps-room.user.js?v=1797509831878
-// @downloadURL https://screepers.github.io/screeps-browser-ext/migrate-screeps-room.user.js?v=1797509831878
+// @updateURL   https://screepers.github.io/screeps-browser-ext/migrate-screeps-room.user.js?v=1797510031582
+// @downloadURL https://screepers.github.io/screeps-browser-ext/migrate-screeps-room.user.js?v=1797510031582
 // ==/UserScript==
 
 

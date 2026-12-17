@@ -5,15 +5,15 @@
 // @author      James Cook
 // @description Overlay diplomacy relations on the world map
 // @run-at      document-ready
-// @require     https://screepers.github.io/screeps-browser-ext/screeps-browser-core.js?v=1797509831876
-// @require     https://screepers.github.io/screeps-browser-ext/screeps-alpha-map.js?v=1797509831876
+// @require     https://screepers.github.io/screeps-browser-ext/screeps-browser-core.js?v=1797510031580
+// @require     https://screepers.github.io/screeps-browser-ext/screeps-alpha-map.js?v=1797510031580
 // @match       https://screeps.com/a/*
 // @match       https://screeps.com/ptr/*
 // @match       https://screeps.com/season/*
 // @include     /^http://[^/]*?\.localhost:[^/]*?/\(.*?\)/.*?$/
 // @icon        https://www.google.com/s2/favicons?sz=64&domain=screeps.com
-// @updateURL   https://screepers.github.io/screeps-browser-ext/diplomacy-overlay.user.js?v=1797509831876
-// @downloadURL https://screepers.github.io/screeps-browser-ext/diplomacy-overlay.user.js?v=1797509831876
+// @updateURL   https://screepers.github.io/screeps-browser-ext/diplomacy-overlay.user.js?v=1797510031580
+// @downloadURL https://screepers.github.io/screeps-browser-ext/diplomacy-overlay.user.js?v=1797510031580
 // ==/UserScript==
 
 
