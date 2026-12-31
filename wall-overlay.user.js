@@ -6,15 +6,15 @@
 // @description Mark fully walled room edges on the world map. The alpha map must have been opened first; this script only reads the terrain cache it leaves behind.
 // @run-at      document-ready
 // @grant       none
-// @require     https://screepers.github.io/screeps-browser-ext/screeps-browser-core.js?v=1797510031584
-// @require     https://screepers.github.io/screeps-browser-ext/screeps-alpha-map.js?v=1797510031584
+// @require     https://screepers.github.io/screeps-browser-ext/screeps-browser-core.js?v=1798707096486
+// @require     https://screepers.github.io/screeps-browser-ext/screeps-alpha-map.js?v=1798707096486
 // @match       https://screeps.com/a/*
 // @match       https://screeps.com/ptr/*
 // @match       https://screeps.com/season/*
 // @include     /^http://[^/]*?\.localhost:[^/]*?/\(.*?\)/.*?$/
 // @icon        https://www.google.com/s2/favicons?sz=64&domain=screeps.com
-// @updateURL   https://screepers.github.io/screeps-browser-ext/wall-overlay.user.js?v=1797510031584
-// @downloadURL https://screepers.github.io/screeps-browser-ext/wall-overlay.user.js?v=1797510031584
+// @updateURL   https://screepers.github.io/screeps-browser-ext/wall-overlay.user.js?v=1798707096486
+// @downloadURL https://screepers.github.io/screeps-browser-ext/wall-overlay.user.js?v=1798707096486
 // ==/UserScript==
 
 
