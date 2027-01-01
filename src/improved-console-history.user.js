@@ -36,6 +36,7 @@
  * - 1.7.0:
  *   - merged shard coloring from Console Shard Coloring
  *   - up-arrow recalls history again after a command is executed
+ *   - up/down at either end of history flashes the console input
  */
 
 const SICH_VERSION = "1.7.0";
@@ -700,6 +701,14 @@ function parseInt(str, radix = 10) {
             shownEntry = null;
         }
 
+        /** Brief flash when Up/Down cannot move further through history, like a shell bell. */
+        function flashConsoleBell() {
+            const el = /** @type {HTMLElement} */ (aceEditor.container.closest("form.console-input") || aceEditor.container);
+            el.classList.remove("sich-history-bell");
+            void el.offsetWidth;
+            el.classList.add("sich-history-bell");
+        }
+
         gameConsole.sendCommand = function() {
             let line = aceEditor.getValue();
             executeCommand(line);
@@ -717,7 +726,10 @@ function parseInt(str, radix = 10) {
                 clearMarkers();
                 const isPrev = e.keyCode === 38;
                 const history = loadHistory();
-                if (!history.length) return;
+                if (!history.length) {
+                    flashConsoleBell();
+                    return;
+                }
 
                 const value = aceEditor.getValue();
                 syncHistoryCursor(history, value);
@@ -748,6 +760,7 @@ function parseInt(str, radix = 10) {
                         historyIdx = -1;
                         setConsoleLine(buffer);
                     } else {
+                        flashConsoleBell();
                         console.warn(`no history match for "${historyPrefix}"`);
                     }
                     return;
@@ -1023,6 +1036,18 @@ function parseInt(str, radix = 10) {
             position: absolute;
             background-color: rgba(255, 0, 0, 0.2);
             z-index: 20;
+        }
+        @keyframes sich-history-bell {
+            0%, 35% { background-color: rgba(255, 210, 70, 0.55); }
+            100% { background-color: transparent; }
+        }
+        form.console-input.sich-history-bell {
+            animation: sich-history-bell 220ms ease-out;
+        }
+        form.console-input.sich-history-bell .ace_editor,
+        form.console-input.sich-history-bell .ace_scroller,
+        form.console-input.sich-history-bell .ace_content {
+            background-color: transparent !important;
         }`);
         setupConsoleHistory();
         startShardConsole();
