@@ -11,8 +11,8 @@
 // @match       https://screeps.com/season/*
 // @include     /^http://[^/]*?\.localhost:[^/]*?/\(.*?\)/.*?$/
 // @icon        https://www.google.com/s2/favicons?sz=64&domain=screeps.com
-// @updateURL   https://screepers.github.io/screeps-browser-ext/force-alpha-map.user.js?v=1798707096482
-// @downloadURL https://screepers.github.io/screeps-browser-ext/force-alpha-map.user.js?v=1798707096482
+// @updateURL   https://screepers.github.io/screeps-browser-ext/force-alpha-map.user.js?v=1798771367913
+// @downloadURL https://screepers.github.io/screeps-browser-ext/force-alpha-map.user.js?v=1798771367913
 // ==/UserScript==
 
 
