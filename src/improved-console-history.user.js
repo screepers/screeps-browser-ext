@@ -36,6 +36,7 @@
  * - 1.7.0:
  *   - merged shard coloring from Console Shard Coloring
  *   - up-arrow recalls history again after a command is executed
+ *   - down-arrow never clears the line you were typing
  *   - up/down at either end of history flashes the console input
  */
 
@@ -734,14 +735,6 @@ function parseInt(str, radix = 10) {
                 const value = aceEditor.getValue();
                 syncHistoryCursor(history, value);
                 const lastIdx = historyIdx;
-                if (!isPrev && lastIdx === -1 && value === buffer) {
-                    // We're at the "editing" entry but it was already restored; clear
-                    console.warn("clearing buffer");
-                    buffer = "";
-                    historyPrefix = "";
-                    setConsoleLine(buffer);
-                    return;
-                }
                 if (isPrev && lastIdx === -1) {
                     // We're leaving the "editing" entry; save that
                     console.warn("saving buffer");
