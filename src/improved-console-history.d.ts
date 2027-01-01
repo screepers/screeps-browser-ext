@@ -30,6 +30,8 @@ interface ConsoleLogMessage {
     error: boolean;
     out?: boolean;
     in?: boolean;
+    date?: Date;
+    shard?: string;
 }
 
 /** A console message plus its index in the current buffer. */

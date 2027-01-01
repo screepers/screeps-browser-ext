@@ -116,6 +116,17 @@ interface ScreepsApiVersion {
     databaseVersion?: string;
 }
 
+/** One console packet delivered to `Connection.onConsoleUpdate`. */
+interface ConsoleUpdateEvent {
+    userId?: string;
+    shard?: string;
+    error?: string;
+    messages?: {
+        log?: string[];
+        results?: string[];
+    };
+}
+
 declare var ScreepsAdapter: {
     VERSION: string;
     loadId: string;
@@ -237,6 +248,12 @@ declare var ScreepsAdapter: {
     };
     Connection: {
         sendConsoleCommand(line: string, userId: string): void;
+        /**
+         * Listen for console websocket/API packets. The official Console factory
+         * registers first and slices its buffer to 100; later listeners see the
+         * same packet after that trim.
+         */
+        onConsoleUpdate(callback: (data: ConsoleUpdateEvent) => void): () => void;
         getMemoryByPath(userId: string | null, path: string): Promise<any>;
         setMemoryByPath(userId: string | null, path: string, value: any): Promise<void>;
         getRoomTerrain(): Promise<any>;

@@ -41,6 +41,7 @@
  *   - added a shard output filter
  *   - last command output or error stays pinned above the console input,
  *     can be dismissed by hovering the pin chevron
+ *   - console keeps more than the official 100 messages
  */
 
 const SICH_VERSION = "1.7.0";
@@ -124,6 +125,7 @@ function parseInt(str, radix = 10) {
     const NAVIGATION_SIZE_KEY = "screeps.room-history-size";
     const HISTORY_STORAGE_KEY = "screeps.console-history";
     const HISTORY_SIZE_KEY = "screeps.history-size";
+    const CONSOLE_SIZE_KEY = "screeps.console-size";
     const VARIABLE_SIGIL = "@";
     const COMMAND_SIGIL = "/";
 
@@ -264,6 +266,30 @@ function parseInt(str, radix = 10) {
                 const cmd = history[cmdIdx];
                 appendConsoleMessage(`Executing "${cmd}"`);
                 executeCommand(cmd);
+            },
+        },
+        {
+            name: "console",
+            desc: [
+                ["console size [num]", "Set how many console messages to keep"],
+            ],
+            run: (args) => {
+                if (!args.length || args[0] === "size") {
+                    if (args[0] === "size" && args[1] !== undefined) {
+                        const size = parseInt(args[1]);
+                        if (size === null || size < 1) {
+                            appendConsoleMessage(`Invalid size argument!`, true);
+                            return;
+                        }
+                        ScreepsAdapter.setSetting(CONSOLE_SIZE_KEY, size);
+                        applyConsoleSize();
+                        appendConsoleMessage(`Set console size to ${size}`);
+                        return;
+                    }
+                    appendConsoleMessage(`Current console size is ${getConsoleSize()}`);
+                    return;
+                }
+                appendConsoleMessage(`Unknown console command: ${COMMAND_SIGIL}console ${args[0]}`, true);
             },
         },
         {
@@ -452,7 +478,121 @@ function parseInt(str, radix = 10) {
         saveRoomHistory(roomHistory);
     }
 
-    const MAX_CONSOLE_MESSAGE_COUNT = 100; // From engine
+    const DEFAULT_CONSOLE_SIZE = 250;
+    let consoleCapStarted = false;
+    /** @type {Record<string, ConsoleLogMessage[]>} */
+    const consoleShadow = {};
+
+    function getConsoleSize() {
+        const size = ScreepsAdapter.getSetting(CONSOLE_SIZE_KEY);
+        if (size === null || size === undefined) return DEFAULT_CONSOLE_SIZE;
+        const parsed = parseInt(size);
+        if (parsed === null || parsed < 1) return DEFAULT_CONSOLE_SIZE;
+        return parsed;
+    }
+
+    /**
+     * @param {string} userId
+     * @returns {ConsoleLogMessage[]}
+     */
+    function shadowFor(userId) {
+        if (!consoleShadow[userId]) {
+            consoleShadow[userId] = (ScreepsAdapter.Console.messages[userId] ?? []).slice();
+        }
+        return consoleShadow[userId];
+    }
+
+    /**
+     * @param {string} userId
+     */
+    function publishShadow(userId) {
+        const cap = getConsoleSize();
+        let shadow = shadowFor(userId);
+        if (shadow.length > cap) {
+            shadow = shadow.slice(-cap);
+            consoleShadow[userId] = shadow;
+        }
+        ScreepsAdapter.Console.messages[userId] = shadow.slice();
+    }
+
+    function applyConsoleSize() {
+        const userId = ScreepsAdapter.User?._id;
+        if (!userId) return;
+        publishShadow(userId);
+    }
+
+    /**
+     * @param {ConsoleLogMessage} message
+     * @param {string} userId
+     */
+    function pushShadowMessage(message, userId) {
+        shadowFor(userId).push(message);
+        publishShadow(userId);
+    }
+
+    /**
+     * Rebuild the same message objects the official Console factory would add.
+     * @param {ConsoleUpdateEvent} update
+     * @returns {ConsoleLogMessage[]}
+     */
+    function messagesFromConsoleUpdate(update) {
+        if (update.error) {
+            return [{
+                date: new Date(),
+                shard: update.shard,
+                text: update.error.replace(/\n/g, "<br>"),
+                error: true,
+            }];
+        }
+        const logs = (update.messages?.log ?? []).map((text) => ({
+            date: new Date(),
+            shard: update.shard,
+            text: text.replace(/\n/g, "<br>"),
+            error: false,
+        }));
+        const results = (update.messages?.results ?? []).map((text) => ({
+            date: new Date(),
+            shard: update.shard,
+            text: text.replace(/\n/g, "<br>"),
+            error: false,
+            in: true,
+        }));
+        return logs.concat(results);
+    }
+
+    /**
+     * The official factory slices to 100 after every packet. Keep a longer
+     * shadow buffer and write it back so the pane can show more than that.
+     * @param {ConsoleUpdateEvent} update
+     */
+    function onConsoleCapUpdate(update) {
+        const gameConsole = ScreepsAdapter.Console;
+        if (!gameConsole.enabled) return;
+        const userId = update.userId || ScreepsAdapter.User?._id;
+        if (!userId) return;
+        // The client factory already applied this packet. If we have not seen
+        // this user yet, take that buffer instead of appending the packet twice.
+        if (!consoleShadow[userId]) {
+            consoleShadow[userId] = (gameConsole.messages[userId] ?? []).slice();
+            publishShadow(userId);
+            return;
+        }
+        for (const message of messagesFromConsoleUpdate(update)) {
+            shadowFor(userId).push(message);
+        }
+        publishShadow(userId);
+    }
+
+    function startConsoleCap() {
+        if (consoleCapStarted) return;
+        consoleCapStarted = true;
+        const userId = ScreepsAdapter.User?._id;
+        if (userId) {
+            consoleShadow[userId] = (ScreepsAdapter.Console.messages[userId] ?? []).slice();
+        }
+        hookConsoleClear();
+        ScreepsAdapter.Connection.onConsoleUpdate(onConsoleCapUpdate);
+    }
 
     /**
      * Escape text so it can be shown in the console's trusted-HTML renderer.
@@ -475,14 +615,12 @@ function parseInt(str, radix = 10) {
         const userId = ScreepsAdapter.User._id;
         console.messages[userId] ??= [];
         if (!console.enabled) return;
-        console.messages[userId].push({
+        pushShadowMessage({
             // date: new Date(),
             // shard: getCurrentRoom().shardName,
             text: msg.replace(/\n/g, "<br>"),
             error,
-        });
-        if (console.messages[userId].length > MAX_CONSOLE_MESSAGE_COUNT)
-            console.messages[userId] = console.messages[userId].slice(-MAX_CONSOLE_MESSAGE_COUNT);
+        }, userId);
     }
 
     /**
@@ -494,13 +632,11 @@ function parseInt(str, radix = 10) {
         const console = ScreepsAdapter.Console;
         const userId = ScreepsAdapter.User._id;
         console.messages[userId] ??= [];
-        console.messages[userId].push({
+        pushShadowMessage({
             text: escapeHtml(line),
             out: true,
             error: false,
-        });
-        if (console.messages[userId].length > MAX_CONSOLE_MESSAGE_COUNT)
-            console.messages[userId] = console.messages[userId].slice(-MAX_CONSOLE_MESSAGE_COUNT);
+        }, userId);
     }
 
     const Range = ace.require("ace/range").Range;
@@ -1509,7 +1645,7 @@ function parseInt(str, radix = 10) {
     }
 
     /**
-     * The console buffer stays at 100 lines, so a `/` result cannot be
+     * The console buffer stays at its size cap, so a `/` result cannot be
      * detected by length. Compare the last message object instead.
      * @param {ConsoleLogMessage | null} beforeLast
      */
@@ -1592,6 +1728,9 @@ function parseInt(str, radix = 10) {
             lastResultError = false;
             lastResultIndex = -1;
             dismissedResult = null;
+            for (const userId of Object.keys(consoleShadow)) {
+                consoleShadow[userId] = [];
+            }
             return originalClear.apply(this, arguments);
         };
         gameConsole.sichClearHooked = true;
@@ -1688,7 +1827,7 @@ function parseInt(str, radix = 10) {
                 lastResultError = !!result.message.error;
                 lastResultIndex = result.index;
             }
-            // Keep the last seen result after the 100-line buffer drops it.
+            // Keep the last seen result after the buffer drops it.
         }
 
         const existingBar = section.querySelector(`.${LAST_COMMAND_CLASS}`);
@@ -1776,6 +1915,7 @@ function parseInt(str, radix = 10) {
         }`);
         setupConsoleHistory();
         startShardConsole();
+        startConsoleCap();
         ScreepsAdapter.onViewChange(() => {
             setupConsoleHistory();
         });
