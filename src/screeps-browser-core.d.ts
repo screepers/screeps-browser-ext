@@ -243,7 +243,7 @@ declare var ScreepsAdapter: {
     };
     Console: {
         enabled: boolean;
-        messages: { [userId: string]: { text?: string, error: boolean }[] };
+        messages: { [userId: string]: { text?: string, error: boolean, out?: boolean, in?: boolean }[] };
     };
     MapUtils: {
         roomNameToXY(roomName: string): [x: number, y: number];

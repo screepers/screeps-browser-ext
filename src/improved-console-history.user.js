@@ -39,6 +39,8 @@
  *   - down-arrow never clears the line you were typing
  *   - up/down at either end of history flashes the console input
  *   - added a shard output filter
+ *   - last command output or error stays pinned above the console input,
+ *     can be dismissed by hovering the pin chevron
  */
 
 const SICH_VERSION = "1.7.0";
@@ -483,6 +485,24 @@ function parseInt(str, radix = 10) {
             console.messages[userId] = console.messages[userId].slice(-MAX_CONSOLE_MESSAGE_COUNT);
     }
 
+    /**
+     * Official sendCommand pushes `{ out: true }` before sending. The history
+     * override skipped that, so typed commands never appeared in the log.
+     * @param {string} line
+     */
+    function appendOutgoingCommand(line) {
+        const console = ScreepsAdapter.Console;
+        const userId = ScreepsAdapter.User._id;
+        console.messages[userId] ??= [];
+        console.messages[userId].push({
+            text: escapeHtml(line),
+            out: true,
+            error: false,
+        });
+        if (console.messages[userId].length > MAX_CONSOLE_MESSAGE_COUNT)
+            console.messages[userId] = console.messages[userId].slice(-MAX_CONSOLE_MESSAGE_COUNT);
+    }
+
     const Range = ace.require("ace/range").Range;
 
     /**
@@ -573,7 +593,9 @@ function parseInt(str, radix = 10) {
         line = line.replace(/\r?\n/g, " ").trim();
         if (!line.length) return;
         console.warn(`Executing "${line}"`);
+        const beforeLast = consoleMessages().at(-1) ?? null;
         if (parseCommand(line)) {
+            rememberLocalCommandResult(beforeLast);
             return;
         }
 
@@ -582,6 +604,9 @@ function parseInt(str, radix = 10) {
         const realLine = substituteVariables(line);
         appendCommand(line);
         const userId = ScreepsAdapter.User._id;
+        ScreepsAdapter.runInNgZone(() => {
+            appendOutgoingCommand(line);
+        });
         ScreepsAdapter.Connection.sendConsoleCommand(realLine, userId);
     }
 
@@ -1181,6 +1206,69 @@ function parseInt(str, radix = 10) {
         document.head.append(style);
     }
 
+    function installLastCommandStyles() {
+        let style = document.getElementById("sich-last-command-style");
+        if (!(style instanceof HTMLStyleElement)) {
+            style = document.createElement("style");
+            style.id = "sich-last-command-style";
+            document.head.append(style);
+        }
+        style.textContent = `
+            section.console .sich-last-command {
+                position: absolute;
+                left: 35px;
+                right: 0;
+                z-index: 2;
+                display: flex;
+                align-items: flex-start;
+                gap: 6px;
+                width: auto;
+                margin: 0;
+                padding: 3px 8px 3px 5px;
+                border: 0;
+                border-top: 1px solid #222;
+                background: #323232;
+                color: #ccc;
+                font: 12px Monaco, Menlo, "Ubuntu Mono", Consolas, source-code-pro, monospace;
+                text-align: left;
+                cursor: pointer;
+            }
+            section.console .sich-last-command.is-error {
+                color: #e79da7;
+            }
+            section.console .sich-last-command[hidden] {
+                display: none;
+            }
+            section.console .sich-last-command .fa {
+                font-size: 8px;
+                color: #777;
+            }
+            section.console .sich-last-command-dismiss {
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                flex: 0 0 auto;
+                margin: 2px 0 0;
+                padding: 2px 3px;
+                border: 0;
+                background: transparent;
+                color: inherit;
+                cursor: pointer;
+            }
+            section.console .sich-last-command-dismiss:hover .fa {
+                color: #ccc;
+            }
+            section.console .sich-last-command span {
+                flex: 1 1 auto;
+                min-width: 0;
+                max-height: 10em;
+                overflow: auto;
+                white-space: pre-wrap;
+            }
+        `;
+        document.head.append(style);
+    }
+
     /**
      * @returns {HTMLElement | null}
      */
@@ -1377,6 +1465,7 @@ function parseInt(str, radix = 10) {
                 pendingLoop = false;
                 collectAssignedShards();
                 ensureFilterUi();
+                ensureLastCommandBar();
                 observeConsoleList();
 
                 const messages = /** @type {HTMLCollectionOf<HTMLElement>} */ (document.getElementsByClassName("console-message"));
@@ -1399,6 +1488,244 @@ function parseInt(str, radix = 10) {
             } while (pendingLoop);
         } finally {
             looping = false;
+        }
+    }
+
+    const LAST_COMMAND_CLASS = "sich-last-command";
+    /** @type {ConsoleLogMessage | null} */
+    let lastLocalResult = null;
+    let lastResultText = "";
+    let lastResultError = false;
+    let lastResultIndex = -1;
+    /** @type {ConsoleLogMessage | true | null} */
+    let dismissedResult = null;
+
+    function consoleMessages() {
+        const userId = ScreepsAdapter.User?._id;
+        if (!userId) {
+            return [];
+        }
+        return ScreepsAdapter.Console.messages[userId] ?? [];
+    }
+
+    /**
+     * The console buffer stays at 100 lines, so a `/` result cannot be
+     * detected by length. Compare the last message object instead.
+     * @param {ConsoleLogMessage | null} beforeLast
+     */
+    function rememberLocalCommandResult(beforeLast) {
+        const last = consoleMessages().at(-1) ?? null;
+        if (last && last !== beforeLast && !last.out && !last.in) {
+            lastLocalResult = last;
+        }
+    }
+
+    /**
+     * Successful game results are marked `in`. A thrown console command never
+     * becomes a result: eval aborts first, and the client stores the stack as
+     * `{ error: true }`. Tick errors use that same flag, so an error counts
+     * only when the stack names the `_console` module (or `at console:` after
+     * the private-server rewrite).
+     * @param {ConsoleLogMessage} message
+     * @returns {boolean}
+     */
+    function isGameCommandResult(message) {
+        if (message.in) {
+            return true;
+        }
+        if (!message.error || message.out) {
+            return false;
+        }
+        return /_console\d+|at console:\d+/.test(message.text ?? "");
+    }
+
+    /**
+     * Game command results are marked `in` by the official client. Local `/`
+     * commands are not, so those are remembered from the last `/` run.
+     * Thrown game commands arrive as error lines, not `in` results.
+     * @returns {ConsoleLogMessageRef | null}
+     */
+    function latestCommandResult() {
+        const messages = consoleMessages();
+        for (let i = messages.length - 1; i >= 0; i--) {
+            const message = messages[i];
+            if (isGameCommandResult(message) || message === lastLocalResult) {
+                return { message, index: i };
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @param {string} [text]
+     * @returns {string}
+     */
+    function decodeConsoleText(text) {
+        const holder = document.createElement("div");
+        // A detached node makes innerText drop <br>, so turn those into newlines first.
+        holder.innerHTML = (text ?? "").replace(/<br\s*\/?>/gi, "\n");
+        return holder.textContent ?? "";
+    }
+
+    function scrollToLastCommandLine() {
+        const list = document.querySelector(".console-messages-list");
+        const lines = document.querySelectorAll(".console-message");
+        const line = lastResultIndex >= 0 ? lines[lastResultIndex] : null;
+        if (!(list instanceof HTMLElement) || !(line instanceof HTMLElement)) {
+            return;
+        }
+        const listRect = list.getBoundingClientRect();
+        const lineRect = line.getBoundingClientRect();
+        list.scrollTop += lineRect.top - listRect.top;
+    }
+
+    function hookConsoleClear() {
+        const consoleEl = document.querySelector(".console.ng-scope");
+        const gameConsole = consoleEl && angular.element(consoleEl).scope()?.Console;
+        if (!gameConsole || gameConsole.sichClearHooked || typeof gameConsole.clear !== "function") {
+            return;
+        }
+        const originalClear = gameConsole.clear;
+        gameConsole.clear = function() {
+            lastLocalResult = null;
+            lastResultText = "";
+            lastResultError = false;
+            lastResultIndex = -1;
+            dismissedResult = null;
+            return originalClear.apply(this, arguments);
+        };
+        gameConsole.sichClearHooked = true;
+    }
+
+    /**
+     * @param {HTMLElement} section
+     * @param {Element | null | undefined} list
+     */
+    function removeLastCommandBar(section, list) {
+        section.querySelector(`.${LAST_COMMAND_CLASS}`)?.remove();
+        if (list instanceof HTMLElement) {
+            list.style.bottom = "";
+        }
+    }
+
+    function dismissLastCommandBar() {
+        const result = latestCommandResult();
+        dismissedResult = result ? result.message : true;
+        const section = document.querySelector("section.console");
+        if (section instanceof HTMLElement) {
+            removeLastCommandBar(section, section.querySelector(".console-messages-list"));
+        }
+    }
+
+    /**
+     * @param {ConsoleLogMessageRef | null} result
+     * @returns {boolean}
+     */
+    function lastCommandBarDismissed(result) {
+        if (!dismissedResult) {
+            return false;
+        }
+        if (result && dismissedResult !== result.message) {
+            dismissedResult = null;
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * @param {HTMLElement} bar
+     */
+    function fillLastCommandBar(bar) {
+        bar.replaceChildren();
+        const dismiss = document.createElement("button");
+        dismiss.type = "button";
+        dismiss.className = "sich-last-command-dismiss";
+        dismiss.title = "Dismiss report line";
+        const chevron = document.createElement("i");
+        chevron.className = "fa fa-chevron-left";
+        dismiss.append(chevron);
+        dismiss.addEventListener("mouseenter", () => {
+            chevron.className = "fa fa-times";
+        });
+        dismiss.addEventListener("mouseleave", () => {
+            chevron.className = "fa fa-chevron-left";
+        });
+        dismiss.addEventListener("click", (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            dismissLastCommandBar();
+        });
+        const label = document.createElement("span");
+        label.textContent = lastResultText;
+        bar.append(dismiss, label);
+    }
+
+    function ensureLastCommandBar() {
+        installLastCommandStyles();
+        hookConsoleClear();
+        const section = document.querySelector("section.console");
+        const input = section?.querySelector("form.console-input");
+        const list = section?.querySelector(".console-messages-list");
+        if (!(section instanceof HTMLElement) || !(input instanceof HTMLElement)) {
+            return;
+        }
+
+        const messages = consoleMessages();
+        if (!messages.length) {
+            lastLocalResult = null;
+            lastResultText = "";
+            lastResultError = false;
+            lastResultIndex = -1;
+            dismissedResult = null;
+        } else {
+            const result = latestCommandResult();
+            if (lastCommandBarDismissed(result)) {
+                removeLastCommandBar(section, list);
+                return;
+            }
+            if (result) {
+                lastResultText = decodeConsoleText(result.message.text);
+                lastResultError = !!result.message.error;
+                lastResultIndex = result.index;
+            }
+            // Keep the last seen result after the 100-line buffer drops it.
+        }
+
+        const existingBar = section.querySelector(`.${LAST_COMMAND_CLASS}`);
+        /** @type {HTMLElement} */
+        let bar;
+        if (existingBar instanceof HTMLElement && existingBar.querySelector(".sich-last-command-dismiss")) {
+            bar = existingBar;
+        } else {
+            existingBar?.remove();
+            bar = document.createElement("div");
+            bar.className = LAST_COMMAND_CLASS;
+            bar.title = "Scroll to last command result";
+            bar.addEventListener("click", (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                scrollToLastCommandLine();
+            });
+            input.before(bar);
+        }
+
+        const inputHeight = input.getBoundingClientRect().height || 30;
+        if (!lastResultText) {
+            removeLastCommandBar(section, list);
+            lastResultError = false;
+            return;
+        }
+
+        if (bar.dataset.command !== lastResultText) {
+            bar.dataset.command = lastResultText;
+            fillLastCommandBar(bar);
+        }
+        bar.classList.toggle("is-error", lastResultError);
+        bar.hidden = false;
+        bar.style.bottom = `${inputHeight}px`;
+        if (list instanceof HTMLElement) {
+            const barHeight = bar.getBoundingClientRect().height || 24;
+            list.style.bottom = `${inputHeight + barHeight}px`;
         }
     }
 
