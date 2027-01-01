@@ -35,6 +35,7 @@
  *   - up/down history is filtered by the line you had started typing
  * - 1.7.0:
  *   - merged shard coloring from Console Shard Coloring
+ *   - up-arrow recalls history again after a command is executed
  */
 
 const SICH_VERSION = "1.7.0";
@@ -603,6 +604,7 @@ function parseInt(str, radix = 10) {
         saveHistory(history);
         historyIdx = -1; // Put us back down at the top of the stack
         historyPrefix = "";
+        buffer = "";
     }
 
     /** @type {NodeJS.Timeout} */
@@ -622,6 +624,11 @@ function parseInt(str, radix = 10) {
         }
         gameConsole.extendedHistory = true;
 
+        // Room/view changes recreate the console, but this browse state lives
+        // across those setups. Start from the draft line again.
+        historyIdx = -1;
+        buffer = "";
+        historyPrefix = "";
 
         const aceEditor = ace.edit(/** @type {HTMLElement} */ (angular.element(".ace_editor")[1]))
 
@@ -659,6 +666,7 @@ function parseInt(str, radix = 10) {
         function setConsoleLine(text) {
             const apply = ++historyApply;
             shownEntry = text;
+            gameConsole.command = text;
             aceEditor.setValue(text, 1);
             placeCaretAtEnd();
             setTimeout(() => {
@@ -667,9 +675,38 @@ function parseInt(str, radix = 10) {
             }, 0);
         }
 
+        /**
+         * Keep the Ace input and Console.command in sync. ui-ace reapplies the
+         * ng-model after a digest; a stale command would restore the line that
+         * was just executed and make the next Up look like a no-op.
+         * @param {string} text
+         */
+        function writeConsoleInput(text) {
+            gameConsole.command = text;
+            setConsoleLine(text);
+        }
+
+        /**
+         * If the editor is no longer showing the history entry we think we are
+         * on, treat the current text as a fresh draft.
+         * @param {string[]} history
+         * @param {string} value
+         */
+        function syncHistoryCursor(history, value) {
+            if (historyIdx === -1) return;
+            if (value === history[historyIdx]) return;
+            historyIdx = -1;
+            historyPrefix = "";
+            shownEntry = null;
+        }
+
         gameConsole.sendCommand = function() {
             let line = aceEditor.getValue();
             executeCommand(line);
+            historyIdx = -1;
+            historyPrefix = "";
+            buffer = "";
+            writeConsoleInput("");
         }
 
         const _keydown = gameConsole.keydown;
@@ -681,9 +718,10 @@ function parseInt(str, radix = 10) {
                 const isPrev = e.keyCode === 38;
                 const history = loadHistory();
                 if (!history.length) return;
-                const lastIdx = historyIdx;
 
                 const value = aceEditor.getValue();
+                syncHistoryCursor(history, value);
+                const lastIdx = historyIdx;
                 if (!isPrev && lastIdx === -1 && value === buffer) {
                     // We're at the "editing" entry but it was already restored; clear
                     console.warn("clearing buffer");
@@ -696,7 +734,10 @@ function parseInt(str, radix = 10) {
                     // We're leaving the "editing" entry; save that
                     console.warn("saving buffer");
                     buffer = value;
-                    historyPrefix = buffer;
+                    // A leftover Enter newline is not a real draft; trim so it
+                    // does not become a prefix that matches nothing.
+                    historyPrefix = buffer.trim();
+                    if (!historyPrefix) buffer = "";
                 }
 
                 const next = nextHistoryIndex(history, historyIdx, isPrev ? 1 : -1, historyPrefix);
