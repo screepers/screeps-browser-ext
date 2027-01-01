@@ -4,7 +4,7 @@
 // @grant       none
 // @version     1.7.0
 // @author      -
-// @description Gives super-powers to the Console; history that survives across tabs and view changes, a couple @-variables linked to the viewer's state, shard-colored logs, etc.
+// @description Gives super-powers to the Console; history that survives across tabs and view changes, a couple @-variables linked to the viewer's state, shard-colored logs with a shard filter, etc.
 // @run-at      document-ready
 // @require     REPO_URL/screeps-browser-core.js
 // ==/UserScript==
@@ -38,6 +38,7 @@
  *   - up-arrow recalls history again after a command is executed
  *   - down-arrow never clears the line you were typing
  *   - up/down at either end of history flashes the console input
+ *   - added a shard output filter
  */
 
 const SICH_VERSION = "1.7.0";
@@ -212,7 +213,8 @@ function parseInt(str, radix = 10) {
                 }).join("\n");
                 const msg = `Screeps improved console history: version ${SICH_VERSION}\n` +
                     `Available commands:\n${cmds}\n` +
-                    `Available variables (substituted into game console commands):\n${vars}`;
+                    `Available variables (substituted into game console commands):\n${vars}\n` +
+                    `Shard logs are colored; use the funnel button on the console toolbar to hide shards.`;
                 appendConsoleMessage(msg);
             }
         },
@@ -775,12 +777,25 @@ function parseInt(str, radix = 10) {
         clearTimeout(timer);
     };
 
+    const FILTER_SETTING = "console.shardFilter";
+    const HIDDEN_CLASS = "console-shard-hidden";
+    const FILTER_ROOT_CLASS = "console-shard-filter";
+
     /** @type {Map<string, string>} */
     const colorCache = new Map();
+    /** @type {Set<string>} */
+    const knownShards = new Set();
+    /** @type {Set<string>} */
+    let disabledShards = new Set();
 
     let looping = false;
     let pendingLoop = false;
+    let menuOpen = false;
     let shardConsoleStarted = false;
+    /** @type {HTMLElement | null} */
+    let observedList = null;
+    /** @type {MutationObserver | null} */
+    let listObserver = null;
 
     /**
      * Takes a string of the form #rgb or #rrggbb and splits it into its components
@@ -978,12 +993,377 @@ function parseInt(str, radix = 10) {
     }
 
     /**
+     * Brighten a shard color so it stays readable as menu text.
+     * @param {string} shardName
+     */
+    async function accentForShard(shardName) {
+        const hsl = convertRGBToHSL(...convertHexToRGB(await colorForShard(shardName)));
+        hsl[1] = 45;
+        hsl[2] = 72;
+        return convertRGBToHex(...convertHSLToRGB(...hsl));
+    }
+
+    function loadDisabledShards() {
+        const stored = ScreepsAdapter.getSetting(FILTER_SETTING, /** @type {ConsoleShardFilterSetting} */ ({ disabled: [] }));
+        const disabled = Array.isArray(stored?.disabled) ? stored.disabled : [];
+        disabledShards = new Set(disabled.filter((name) => typeof name === "string"));
+    }
+
+    function saveDisabledShards() {
+        ScreepsAdapter.setSetting(FILTER_SETTING, { disabled: [...disabledShards].sort(compareShardNames) });
+    }
+
+    /**
+     * @param {string} a
+     * @param {string} b
+     */
+    function compareShardNames(a, b) {
+        const na = /^shard(\d+)$/.exec(a);
+        const nb = /^shard(\d+)$/.exec(b);
+        if (na && nb) {
+            return Number(na[1]) - Number(nb[1]);
+        }
+        return a.localeCompare(b);
+    }
+
+    /**
      * @param {HTMLElement} msg
      * @returns {string | undefined}
      */
     function shardNameFromMessage(msg) {
         const shardElm = /** @type {HTMLElement | undefined} */ (msg.getElementsByClassName("shard")[0]);
         return shardElm?.innerText.match(/^\[(.*)\]$/)?.[1];
+    }
+
+    function collectAssignedShards() {
+        try {
+            const scope = angular.element(document.body).scope();
+            const me = scope?.Me?.();
+            const cpuShard = me?.cpuShard;
+            if (!cpuShard || typeof cpuShard !== "object") {
+                return;
+            }
+            for (const name of Object.keys(cpuShard)) {
+                knownShards.add(name);
+            }
+        } catch {
+            // Angular is not ready yet.
+        }
+    }
+
+    /**
+     * @param {string} shardName
+     */
+    function shardEnabled(shardName) {
+        return !disabledShards.has(shardName);
+    }
+
+    function filterIsActive() {
+        for (const name of knownShards) {
+            if (disabledShards.has(name)) {
+                return true;
+            }
+        }
+        return disabledShards.size > 0;
+    }
+
+    function allShardsEnabled() {
+        for (const name of knownShards) {
+            if (disabledShards.has(name)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * @param {boolean} enabled
+     * @param {string} shardName
+     */
+    function setShardEnabled(shardName, enabled) {
+        if (enabled) {
+            disabledShards.delete(shardName);
+        } else {
+            disabledShards.add(shardName);
+        }
+        saveDisabledShards();
+        void loop();
+        refreshFilterUi();
+    }
+
+    /**
+     * Enable only one shard and hide the rest.
+     * @param {string} shardName
+     */
+    function focusShard(shardName) {
+        disabledShards = new Set([...knownShards].filter((name) => name !== shardName));
+        saveDisabledShards();
+        void loop();
+        refreshFilterUi();
+    }
+
+    /**
+     * @param {boolean} enabled
+     */
+    function setAllShardsEnabled(enabled) {
+        if (enabled) {
+            disabledShards.clear();
+        } else {
+            for (const name of knownShards) {
+                disabledShards.add(name);
+            }
+        }
+        saveDisabledShards();
+        void loop();
+        refreshFilterUi();
+    }
+
+    function installStyles() {
+        if (document.getElementById("console-shard-filter-style")) {
+            return;
+        }
+        const style = document.createElement("style");
+        style.id = "console-shard-filter-style";
+        style.textContent = `
+            section.console .console-message.${HIDDEN_CLASS} {
+                display: none !important;
+            }
+            section.console .console-controls .${FILTER_ROOT_CLASS} {
+                position: relative;
+            }
+            section.console .console-controls .${FILTER_ROOT_CLASS}.is-active i {
+                color: #ffc107;
+            }
+            .console-shard-filter-menu {
+                position: fixed;
+                z-index: 1000;
+                min-width: 140px;
+                max-height: calc(100vh - 8px);
+                overflow-y: auto;
+                padding: 6px 0;
+                background: #2b2b2b;
+                border: 1px solid #555;
+                box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+                color: #ccc;
+                font: 12px Monaco, Menlo, "Ubuntu Mono", Consolas, source-code-pro, monospace;
+            }
+            .console-shard-filter-menu[hidden] {
+                display: none;
+            }
+            .console-shard-filter-menu .console-shard-filter-title {
+                padding: 2px 10px 6px;
+                color: #999;
+                font-size: 10px;
+                text-transform: uppercase;
+            }
+            .console-shard-filter-menu label {
+                display: flex;
+                align-items: center;
+                gap: 6px;
+                margin: 0;
+                padding: 3px 10px;
+                cursor: pointer;
+                font-weight: normal;
+            }
+            .console-shard-filter-menu label:hover {
+                background: #3b3e40;
+            }
+            .console-shard-filter-menu .console-shard-filter-empty {
+                padding: 3px 10px 6px;
+                color: #777;
+            }
+            .console-shard-filter-menu .console-shard-filter-all {
+                border-bottom: 1px solid #444;
+                margin-bottom: 4px;
+                padding-bottom: 6px;
+            }
+        `;
+        document.head.append(style);
+    }
+
+    /**
+     * @returns {HTMLElement | null}
+     */
+    function filterButton() {
+        return document.querySelector(`.console-controls .${FILTER_ROOT_CLASS}`);
+    }
+
+    /**
+     * @returns {HTMLElement | null}
+     */
+    function filterMenu() {
+        return document.querySelector(".console-shard-filter-menu");
+    }
+
+    function closeMenu() {
+        menuOpen = false;
+        const menu = filterMenu();
+        if (menu) {
+            menu.hidden = true;
+        }
+        filterButton()?.classList.remove("is-open");
+    }
+
+    function positionMenu() {
+        const button = filterButton();
+        const menu = filterMenu();
+        if (!button || !menu || menu.hidden) {
+            return;
+        }
+        const rect = button.getBoundingClientRect();
+        const margin = 4;
+        menu.style.left = `${Math.round(rect.right + margin)}px`;
+        const height = menu.getBoundingClientRect().height;
+        let top = rect.top;
+        if (top + height > window.innerHeight - margin) {
+            top = window.innerHeight - margin - height;
+        }
+        if (top < margin) {
+            top = margin;
+        }
+        menu.style.top = `${Math.round(top)}px`;
+    }
+
+    async function refreshFilterUi() {
+        const button = filterButton();
+        if (button) {
+            button.classList.toggle("is-active", filterIsActive());
+            button.title = filterIsActive() ? "Filter shards (active)" : "Filter shards";
+        }
+
+        const menu = filterMenu();
+        if (!menu) {
+            return;
+        }
+
+        const shards = [...knownShards].sort(compareShardNames);
+        const list = menu.querySelector(".console-shard-filter-list");
+        if (!list) {
+            return;
+        }
+
+        const current = [...list.querySelectorAll("input[data-shard]")].map((input) => /** @type {HTMLInputElement} */ (input).dataset.shard).join("\0");
+        const next = shards.join("\0");
+        if (current !== next) {
+            list.replaceChildren();
+            if (!shards.length) {
+                const empty = document.createElement("div");
+                empty.className = "console-shard-filter-empty";
+                empty.textContent = "No shards yet";
+                list.append(empty);
+            }
+            for (const shardName of shards) {
+                const label = document.createElement("label");
+                const checkbox = document.createElement("input");
+                checkbox.type = "checkbox";
+                checkbox.dataset.shard = shardName;
+                let altClick = false;
+                checkbox.addEventListener("click", (event) => {
+                    altClick = event.altKey;
+                });
+                checkbox.addEventListener("change", () => {
+                    if (altClick) {
+                        altClick = false;
+                        focusShard(shardName);
+                        return;
+                    }
+                    setShardEnabled(shardName, checkbox.checked);
+                });
+                const name = document.createElement("span");
+                name.className = "console-shard-filter-name";
+                name.textContent = shardName;
+                label.append(checkbox, name);
+                list.append(label);
+            }
+        }
+
+        for (const input of list.querySelectorAll("input[data-shard]")) {
+            const checkbox = /** @type {HTMLInputElement} */ (input);
+            const shardName = checkbox.dataset.shard;
+            if (!shardName) {
+                continue;
+            }
+            checkbox.checked = shardEnabled(shardName);
+            const name = checkbox.parentElement?.querySelector(".console-shard-filter-name");
+            if (name instanceof HTMLElement) {
+                name.style.color = await accentForShard(shardName);
+            }
+        }
+
+        const allCheckbox = menu.querySelector(".console-shard-filter-all input");
+        if (allCheckbox instanceof HTMLInputElement) {
+            allCheckbox.checked = allShardsEnabled();
+        }
+
+        positionMenu();
+    }
+
+    function ensureFilterUi() {
+        const controls = document.querySelector(".console-controls");
+        if (!controls) {
+            closeMenu();
+            return;
+        }
+
+        if (!controls.querySelector(`.${FILTER_ROOT_CLASS}`)) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = `md-primary md-hue-1 md-button md-ink-ripple ${FILTER_ROOT_CLASS}`;
+            button.title = "Filter shards";
+            button.innerHTML = `<i class="fa fa-filter"></i>`;
+            button.addEventListener("click", (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                menuOpen = !menuOpen;
+                const menu = filterMenu();
+                if (!menu) {
+                    return;
+                }
+                menu.hidden = !menuOpen;
+                button.classList.toggle("is-open", menuOpen);
+                if (menuOpen) {
+                    void refreshFilterUi();
+                }
+            });
+            controls.append(button);
+        }
+
+        if (!filterMenu()) {
+            const menu = document.createElement("div");
+            menu.className = "console-shard-filter-menu";
+            menu.hidden = true;
+            menu.innerHTML = `
+                <div class="console-shard-filter-title">Shards</div>
+                <label class="console-shard-filter-all">
+                    <input type="checkbox">
+                    <span>All</span>
+                </label>
+                <div class="console-shard-filter-list"></div>
+            `;
+            menu.addEventListener("click", (event) => {
+                event.stopPropagation();
+            });
+            menu.querySelector(".console-shard-filter-all input")?.addEventListener("change", (event) => {
+                const checkbox = /** @type {HTMLInputElement} */ (event.currentTarget);
+                setAllShardsEnabled(checkbox.checked);
+            });
+            document.body.append(menu);
+        }
+
+        void refreshFilterUi();
+    }
+
+    function observeConsoleList() {
+        const list = document.querySelector(".console-messages-list");
+        if (!(list instanceof HTMLElement) || list === observedList) {
+            return;
+        }
+        listObserver?.disconnect();
+        observedList = list;
+        listObserver = new MutationObserver(() => {
+            void loop();
+        });
+        listObserver.observe(list, { childList: true, subtree: true });
     }
 
     async function loop() {
@@ -995,15 +1375,26 @@ function parseInt(str, radix = 10) {
         try {
             do {
                 pendingLoop = false;
+                collectAssignedShards();
+                ensureFilterUi();
+                observeConsoleList();
 
                 const messages = /** @type {HTMLCollectionOf<HTMLElement>} */ (document.getElementsByClassName("console-message"));
                 for (const msg of messages) {
                     const shardName = shardNameFromMessage(msg);
                     if (shardName) {
+                        knownShards.add(shardName);
                         const bgColor = await colorForShard(shardName);
                         //log("current:", getCurrentShard(), "msg:", shardName, "color:", bgColor);
                         msg.style.backgroundColor = bgColor;
+                        msg.classList.toggle(HIDDEN_CLASS, !shardEnabled(shardName));
+                    } else {
+                        msg.classList.remove(HIDDEN_CLASS);
                     }
+                }
+
+                if (menuOpen) {
+                    void refreshFilterUi();
                 }
             } while (pendingLoop);
         } finally {
@@ -1017,6 +1408,20 @@ function parseInt(str, radix = 10) {
         }
         shardConsoleStarted = true;
 
+        document.addEventListener("click", () => {
+            if (menuOpen) {
+                closeMenu();
+            }
+        });
+        document.addEventListener("keydown", (event) => {
+            if (event.key === "Escape" && menuOpen) {
+                closeMenu();
+            }
+        });
+        window.addEventListener("resize", positionMenu);
+
+        loadDisabledShards();
+        installStyles();
         setInterval(() => {
             void loop();
         }, 200);

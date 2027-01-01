@@ -19,6 +19,11 @@ interface RoomHistoryEntry {
     room: string;
 }
 
+/** Persisted shard-filter state. Missing names default to enabled. */
+interface ConsoleShardFilterSetting {
+    disabled: string[];
+}
+
 declare function loadHistory(): void;
 declare function clearHistory(): void;
 declare function loadRoomHistory(): void;
